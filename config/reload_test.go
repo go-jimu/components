@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -332,4 +333,53 @@ func TestReloadReportsRemovedKeys(t *testing.T) {
 	port, err := c.Value("port").Int()
 	require.NoError(t, err)
 	assert.Equal(t, int64(8080), port)
+}
+
+// stopSource is a scriptedSource whose watcher counts its Stop calls and
+// returns err from Stop.
+type stopSource struct {
+	*scriptedSource
+	err   error
+	stops atomic.Int32
+}
+
+func newStopSource(data string, err error) *stopSource {
+	return &stopSource{scriptedSource: newScriptedSource(data), err: err}
+}
+
+func (s *stopSource) Watch() (config.Watcher, error) {
+	w, err := s.scriptedSource.Watch()
+	return stopWatcher{Watcher: w, source: s}, err
+}
+
+type stopWatcher struct {
+	config.Watcher
+	source *stopSource
+}
+
+func (w stopWatcher) Stop() error {
+	w.source.stops.Add(1)
+	_ = w.Watcher.Stop()
+	return w.source.err
+}
+
+// Close stops every watcher once, even when one fails to stop, and reports
+// every Stop error.
+func TestCloseStopsEveryWatcherWhenOneFails(t *testing.T) {
+	errFirst, errThird := errors.New("first stop"), errors.New("third stop")
+	sources := []*stopSource{
+		newStopSource("first: 1\n", errFirst),
+		newStopSource("second: 1\n", nil),
+		newStopSource("third: 1\n", errThird),
+	}
+	c := config.New(config.WithSource(sources[0], sources[1], sources[2]))
+	require.NoError(t, c.Load())
+
+	err := c.Close()
+	require.ErrorIs(t, err, errFirst)
+	require.ErrorIs(t, err, errThird)
+	assert.Equal(t, err, c.Close(), "a second Close returns the first result")
+	for i, s := range sources {
+		assert.EqualValues(t, 1, s.stops.Load(), "Stop calls of watcher %d", i)
+	}
 }

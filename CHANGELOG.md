@@ -1,5 +1,12 @@
 # Change log
 
+## v0.12.14
+
+- Fixed: `config.Config.Close` stopped at the first watcher whose `Stop`
+  failed, leaving the later watchers running (go-jimu/components#97). It
+  now stops every watcher and returns the `Stop` errors joined; a second
+  `Close` returns the same error without stopping them again.
+
 ## v0.12.13
 
 - Changed: the module requires Go 1.26; Go 1.25 is past its support

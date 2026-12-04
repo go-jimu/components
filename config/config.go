@@ -43,7 +43,9 @@ type Config interface {
 	// Watch registers o to receive every change of the value at key, and
 	// returns ErrNotFound when key is absent. See "Reload".
 	Watch(key string, o Observer) error
-	// Close stops the source watchers and returns the first Stop error.
+	// Close stops every source watcher, even when one fails, and returns the
+	// Stop errors joined with errors.Join. Calls after the first return the
+	// same error and stop nothing again.
 	Close() error
 }
 
@@ -69,6 +71,7 @@ type config struct {
 
 	done      chan struct{}
 	closeOnce sync.Once
+	closeErr  error
 
 	// mu serializes reloads. snapshots holds the latest key values of each
 	// source in source order, so a reload can rebuild the whole configuration
@@ -343,11 +346,12 @@ func (c *config) Close() error {
 		if c.done != nil {
 			close(c.done)
 		}
-	})
-	for _, w := range c.watchers {
-		if err := w.Stop(); err != nil {
-			return err
+		// Stop every watcher even when one fails, so none keeps running.
+		errs := make([]error, 0, len(c.watchers))
+		for _, w := range c.watchers {
+			errs = append(errs, w.Stop())
 		}
-	}
-	return nil
+		c.closeErr = errors.Join(errs...)
+	})
+	return c.closeErr
 }
