@@ -546,6 +546,40 @@ func TestRelayClaimsOnlySubscribedHandlers(t *testing.T) {
 	}
 }
 
+// A Relay puts back to pending only the failed records of its own handlers:
+// another Outbox sharing the records keeps its failed records failed.
+func TestRelayRetriesOnlyItsOwnFailedRecords(t *testing.T) {
+	f := newFixture(t)
+	h := newHandler("projector", OrderPaid{}.Kind())
+	f.subscribe(h)
+	err := f.manager.Within(context.Background(), func(ctx context.Context) error {
+		return f.store.Insert(ctx, []outbox.Record{
+			{ID: "own", Handler: "projector", Status: outbox.StatusFailed,
+				Events: []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte(`{"order_id":"o-1"}`)}}},
+			{ID: "other", Handler: "billing", Status: outbox.StatusFailed,
+				Events: []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte(`{"order_id":"o-2"}`)}}},
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	h.wait(t, 1)
+	f.waitFor("the own record to complete", func() bool {
+		for _, r := range f.store.Records() {
+			if r.ID == "own" {
+				return r.Status == outbox.StatusDone
+			}
+		}
+		return false
+	})
+	for _, r := range f.store.Records() {
+		if r.ID == "other" && r.Status != outbox.StatusFailed {
+			t.Fatalf("record of another Outbox's handler = %+v, want it left failed", r)
+		}
+	}
+}
+
 func TestRunTwice(t *testing.T) {
 	f := newFixture(t)
 	f.run()
@@ -744,10 +778,10 @@ type gatedStore struct {
 	entered, open chan struct{}
 }
 
-func (s *gatedStore) RetryFailed(ctx context.Context, now time.Time) (int, error) {
+func (s *gatedStore) RetryFailed(ctx context.Context, handlers []string, now time.Time) (int, error) {
 	close(s.entered)
 	<-s.open
-	return s.Store.RetryFailed(ctx, now)
+	return s.Store.RetryFailed(ctx, handlers, now)
 }
 
 // hangingStore blocks RetryFailed until ctx ends, as a database that stopped
@@ -757,7 +791,7 @@ type hangingStore struct {
 	claiming chan struct{}
 }
 
-func (s *hangingStore) RetryFailed(ctx context.Context, _ time.Time) (int, error) {
+func (s *hangingStore) RetryFailed(ctx context.Context, _ []string, _ time.Time) (int, error) {
 	s.claiming <- struct{}{}
 	<-ctx.Done()
 	return 0, ctx.Err()

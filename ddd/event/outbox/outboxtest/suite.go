@@ -342,6 +342,9 @@ var storeCases = []struct {
 		if err := s.h.Store.Fail(ctx, outbox.LeaseOf(r), "bad payload"); err != nil {
 			t.Fatalf("Fail = %v", err)
 		}
+		if n, err := s.h.Store.RetryFailed(ctx, nil, s.base); err != nil || n != 0 {
+			t.Fatalf("RetryFailed of no handlers = %d, %v, want 0", n, err)
+		}
 		if got := s.claimAt("relay-1", []string{"a"}, s.at(24*time.Hour), 10); len(got) != 0 {
 			t.Fatalf("claimed a failed record")
 		}
@@ -349,16 +352,36 @@ var storeCases = []struct {
 		if !countsAre(counts, outbox.Count{Handler: "a", Status: outbox.StatusFailed, Records: 1, Oldest: r.CreatedAt}) {
 			t.Fatalf("Counts = %+v, want 1 failed record of a", counts)
 		}
-		n, err := s.h.Store.RetryFailed(ctx, s.base)
+		n, err := s.h.Store.RetryFailed(ctx, []string{"a"}, s.base)
 		if err != nil || n != 1 {
 			t.Fatalf("RetryFailed = %d, %v, want 1", n, err)
 		}
-		if n, err := s.h.Store.RetryFailed(ctx, s.base); err != nil || n != 0 {
+		if n, err := s.h.Store.RetryFailed(ctx, []string{"a"}, s.base); err != nil || n != 0 {
 			t.Fatalf("second RetryFailed = %d, %v, want 0", n, err)
 		}
 		got := s.claim(10)
 		if len(got) != 1 || got[0].LastError != "bad payload" || got[0].Attempts != 2 {
 			t.Fatalf("claim after RetryFailed = %+v, want the record at attempt 2", got)
+		}
+	}},
+	{"RetryFailedKeepsOtherHandlers", func(t *testing.T, s *suite) {
+		a, b := s.record("a"), s.record("b")
+		s.insert(a)
+		s.insert(b)
+		ctx := context.Background()
+		for _, r := range s.claimAt("relay-1", []string{"a", "b"}, s.base, 10) {
+			if err := s.h.Store.Fail(ctx, outbox.LeaseOf(r), "bad payload"); err != nil {
+				t.Fatalf("Fail = %v", err)
+			}
+		}
+		if n, err := s.h.Store.RetryFailed(ctx, []string{"a"}, s.base); err != nil || n != 1 {
+			t.Fatalf("RetryFailed of a = %d, %v, want 1", n, err)
+		}
+		counts := s.counts()
+		if !countsAre(counts,
+			outbox.Count{Handler: "a", Status: outbox.StatusPending, Records: 1, Oldest: a.CreatedAt},
+			outbox.Count{Handler: "b", Status: outbox.StatusFailed, Records: 1, Oldest: b.CreatedAt}) {
+			t.Fatalf("Counts = %+v, want a pending and b still failed", counts)
 		}
 	}},
 	{"Skip", func(t *testing.T, s *suite) {

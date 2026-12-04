@@ -171,12 +171,12 @@ func (s *Store) Fail(_ context.Context, lease outbox.Lease, cause string) error 
 }
 
 // RetryFailed implements outbox.Store.
-func (s *Store) RetryFailed(_ context.Context, now time.Time) (int, error) {
+func (s *Store) RetryFailed(_ context.Context, handlers []string, now time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for _, st := range s.records {
-		if st.record.Status == outbox.StatusFailed {
+		if st.record.Status == outbox.StatusFailed && slices.Contains(handlers, st.record.Handler) {
 			st.record.Status, st.record.NextAttemptAt, st.record.UpdatedAt = outbox.StatusPending, now, time.Now()
 			n++
 		}

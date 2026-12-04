@@ -126,9 +126,11 @@ type Store interface {
 	// Fail, fenced by lease, releases the lease, sets LastError, and marks the
 	// record failed.
 	Fail(ctx context.Context, lease Lease, cause string) error
-	// RetryFailed puts every failed record back to pending, due at now, and
-	// returns how many it reset.
-	RetryFailed(ctx context.Context, now time.Time) (int, error)
+	// RetryFailed puts the failed records whose handler is in handlers back
+	// to pending, due at now, and returns how many it reset. Records of other
+	// handlers stay failed, and with no handlers it resets none: Outboxes
+	// sharing the records reset only their own.
+	RetryFailed(ctx context.Context, handlers []string, now time.Time) (int, error)
 	// Skip passes the event at index of a pending or failed record whose
 	// Progress is index: it sets Progress to index+1, marks the record done
 	// when no event is left and pending otherwise, and releases the lease. It
