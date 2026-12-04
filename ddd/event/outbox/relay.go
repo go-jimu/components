@@ -107,11 +107,12 @@ func (r *relay) run() {
 // stopRecords cancels the running records once ctx of Run ends.
 func (r *relay) stopRecords() { r.cancelExec() }
 
-// startup puts failed records back to pending and reports records whose
-// handler this Outbox does not run.
+// startup puts failed records of this Outbox's handlers back to pending and
+// reports records whose handler this Outbox does not run.
 func (r *relay) startup() {
 	o, ctx := r.outbox, r.loopCtx
-	if n, err := o.store.RetryFailed(ctx, time.Now()); err != nil {
+	known := handlerNames(o.subscribed())
+	if n, err := o.store.RetryFailed(ctx, known, time.Now()); err != nil {
 		o.logError(ctx, "outbox retry of failed records failed", err)
 	} else if n > 0 {
 		o.cfg.logger.LogAttrs(ctx, slog.LevelInfo, "outbox failed records retried", slog.Int("records", n))
@@ -121,7 +122,6 @@ func (r *relay) startup() {
 		o.logError(ctx, "outbox record count failed", err)
 		return
 	}
-	known := handlerNames(o.subscribed())
 	for _, c := range counts {
 		if !slices.Contains(known, c.Handler) {
 			o.cfg.logger.LogAttrs(ctx, slog.LevelError, "outbox records of an unsubscribed handler",

@@ -1,5 +1,19 @@
 # Change log
 
+## v0.12.14
+
+- Fixed: a starting outbox Relay put back to pending the failed records of
+  every handler, including those of other Outboxes sharing the records
+  (go-jimu/components#96). It now resets only the failed records of the
+  handlers it subscribed; records of other handlers stay failed and keep
+  counting in `Store.Counts`. `Store.RetryFailed` takes the handler names:
+  `RetryFailed(ctx, handlers, now)`, and with no handlers resets none.
+  Store adapters add the handler filter; `outboxtest.TestStore` checks it.
+- Fixed: `config.Config.Close` stopped at the first watcher whose `Stop`
+  failed, leaving the later watchers running (go-jimu/components#97). It
+  now stops every watcher and returns the `Stop` errors joined; a second
+  `Close` returns the same error without stopping them again.
+
 ## v0.12.13
 
 - Changed: the module requires Go 1.26; Go 1.25 is past its support

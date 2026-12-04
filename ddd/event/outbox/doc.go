@@ -157,10 +157,10 @@
 //
 // # Relay
 //
-// Run is the Relay. At start it puts failed records back to pending, and
-// logs at Error the records of handler names this Outbox has not subscribed:
-// they stay pending for a Relay that runs their handler, or for an operator
-// to skip. Then it runs records handed over at commit, and every
+// Run is the Relay. At start it puts the failed records of its subscribed
+// handlers back to pending, and logs at Error the records of handler names
+// this Outbox has not subscribed: they stay as they are, for a Relay that
+// runs their handler or for an operator to skip. Then it runs records handed over at commit, and every
 // WithPollInterval claims due records of its handlers, up to WithBatchSize
 // and its free workers. WithWorkers records run at once, each on one
 // goroutine, event by event, recording Progress after each event.
@@ -172,8 +172,10 @@
 //   - Permanent: an error wrapping ErrPermanent, or an event that does not
 //     decode or fails its Validate, see "Events". The record fails and keeps
 //     the error in LastError.
-//   - Failed records go back to pending when a Relay starts, so deploying a
-//     fix retries them.
+//   - Failed records go back to pending when a Relay that runs their handler
+//     starts, so deploying a fix retries them. Each starting process retries
+//     them once, so a rolling restart briefly drops them from the failed
+//     count; a record that still fails returns to failed after one attempt.
 //   - Skipping is the operator's decision: list failed records with
 //     Store.Failed, then call Store.Skip with the record's ID and Progress.
 //     Skip passes that one event; the record's later events still run.
