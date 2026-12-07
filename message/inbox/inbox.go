@@ -1,0 +1,290 @@
+package inbox
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/go-jimu/components/lifecycle"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/transaction"
+)
+
+const (
+	defaultRetention     = 7 * 24 * time.Hour
+	defaultPurgeInterval = time.Hour
+)
+
+var (
+	// ErrDuplicate reports that (consumer, messageID) has already been
+	// processed.
+	ErrDuplicate = errors.New("inbox: message already processed")
+	// ErrEmptyConsumer reports that consumer name is empty.
+	ErrEmptyConsumer = errors.New("inbox: consumer name is empty")
+	// ErrEmptyMessageID reports that message ID is empty.
+	ErrEmptyMessageID = errors.New("inbox: message id is empty")
+	// ErrNilStore reports that New received a nil Store.
+	ErrNilStore = errors.New("inbox: store is nil")
+	// ErrNilTransactor reports that New received a nil transaction.Transactor
+	// when Do or Middleware requires one.
+	ErrNilTransactor = errors.New("inbox: transactor is nil")
+	// ErrNilFunc reports that Do or DoInTx received a nil callback.
+	ErrNilFunc = errors.New("inbox: handler function is nil")
+)
+
+// Store persists processed (consumer, messageID) deduplication records in the
+// database managed by transaction.Manager. See "Writing a store".
+type Store interface {
+	// Record atomically inserts (consumer, messageID) inside the active
+	// transaction on ctx. It returns ErrDuplicate if already present,
+	// transaction.ErrNoTransaction outside a transaction, or
+	// transaction.ErrForeignTransaction in another database's transaction.
+	Record(ctx context.Context, consumer, messageID string, processedAt time.Time) error
+	// Purge deletes records with processedAt < before and returns the count.
+	Purge(ctx context.Context, before time.Time) (int64, error)
+}
+
+// Option configures New.
+type Option func(*config)
+
+type config struct {
+	retention     time.Duration
+	purgeInterval time.Duration
+	logger        *slog.Logger
+	observer      observe.Observer
+	now           func() time.Time
+}
+
+func defaultConfig() config {
+	return config{
+		retention:     defaultRetention,
+		purgeInterval: defaultPurgeInterval,
+		logger:        slog.Default(),
+		observer:      observe.NopObserver(),
+		now:           time.Now,
+	}
+}
+
+// WithRetention sets how long processed message keys are retained before Purge
+// deletes them. Defaults to 7 days.
+func WithRetention(d time.Duration) Option {
+	return func(c *config) {
+		if d > 0 {
+			c.retention = d
+		}
+	}
+}
+
+// WithPurgeInterval sets how often Run calls Store.Purge. Defaults to 1 hour.
+func WithPurgeInterval(d time.Duration) Option {
+	return func(c *config) {
+		if d > 0 {
+			c.purgeInterval = d
+		}
+	}
+}
+
+// WithLogger sets the logger for background purge diagnostics. Defaults to
+// slog.Default().
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *config) {
+		if logger != nil {
+			c.logger = logger
+		}
+	}
+}
+
+// WithObserver sets the observe.Observer notified for inbox deduplication
+// outcomes.
+func WithObserver(observer observe.Observer) Option {
+	return func(c *config) {
+		if observer != nil {
+			c.observer = observer
+		}
+	}
+}
+
+// WithClock overrides the clock used for processed timestamps and purge
+// cutoffs, primarily for deterministic unit tests.
+func WithClock(now func() time.Time) Option {
+	return func(c *config) {
+		if now != nil {
+			c.now = now
+		}
+	}
+}
+
+// Inbox coordinates transactional message deduplication and periodic retention
+// cleanup. It implements lifecycle.Runner for its background purge loop. See
+// "Usage" and "Retention".
+type Inbox struct {
+	store Store
+	tx    transaction.Transactor
+	cfg   config
+	gate  lifecycle.Gate
+}
+
+var _ lifecycle.Runner = (*Inbox)(nil)
+
+// New returns an Inbox backed by store and tx. tx may be nil only if the
+// caller exclusively uses DoInTx and Run. It returns ErrNilStore when store is
+// nil.
+func New(store Store, tx transaction.Transactor, opts ...Option) (*Inbox, error) {
+	if store == nil {
+		return nil, ErrNilStore
+	}
+	cfg := defaultConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return &Inbox{
+		store: store,
+		tx:    tx,
+		cfg:   cfg,
+	}, nil
+}
+
+// Do runs fn inside one local transaction alongside Store.Record(consumer,
+// messageID). When the message was already processed (ErrDuplicate), Do
+// short-circuits and returns nil without calling fn. When fn returns an error,
+// the transaction rolls back both business writes and the inbox record.
+func (i *Inbox) Do(ctx context.Context, consumer, messageID string, fn func(context.Context) error) error {
+	if i.tx == nil {
+		return ErrNilTransactor
+	}
+	if err := validateArgs(consumer, messageID, fn); err != nil {
+		return err
+	}
+	startedAt := time.Now()
+	obsCtx, end := i.cfg.observer.Start(ctx, observe.Operation{
+		Component: "message.inbox",
+		Action:    "handle",
+		Handler:   consumer,
+		ID:        messageID,
+	})
+	var duplicate bool
+	err := i.tx.Within(obsCtx, func(txCtx context.Context) error {
+		if recErr := i.store.Record(txCtx, consumer, messageID, i.cfg.now()); recErr != nil {
+			if errors.Is(recErr, ErrDuplicate) {
+				duplicate = true
+				return nil
+			}
+			return recErr
+		}
+		return fn(txCtx)
+	})
+	end(buildResult(err, duplicate, time.Since(startedAt)))
+	return err
+}
+
+// DoInTx records (consumer, messageID) and runs fn inside a transaction that
+// ctx already carries. When the message was already processed (ErrDuplicate),
+// DoInTx short-circuits and returns nil without calling fn.
+func (i *Inbox) DoInTx(ctx context.Context, consumer, messageID string, fn func(context.Context) error) error {
+	if err := validateArgs(consumer, messageID, fn); err != nil {
+		return err
+	}
+	startedAt := time.Now()
+	obsCtx, end := i.cfg.observer.Start(ctx, observe.Operation{
+		Component: "message.inbox",
+		Action:    "handle",
+		Handler:   consumer,
+		ID:        messageID,
+	})
+	if recErr := i.store.Record(obsCtx, consumer, messageID, i.cfg.now()); recErr != nil {
+		if errors.Is(recErr, ErrDuplicate) {
+			end(observe.Result{Outcome: observe.OutcomeDuplicate, Duration: time.Since(startedAt)})
+			return nil
+		}
+		end(observe.Result{Outcome: observe.OutcomeError, Err: recErr, Duration: time.Since(startedAt)})
+		return recErr
+	}
+	err := fn(obsCtx)
+	end(buildResult(err, false, time.Since(startedAt)))
+	return err
+}
+
+// Middleware wraps a message.HandleFunc so every delivered message runs inside
+// Inbox.Do(ctx, consumer, msg.ID(), ...). See "Middleware".
+func (i *Inbox) Middleware(consumer string) message.Middleware {
+	return func(next message.HandleFunc) message.HandleFunc {
+		return func(ctx context.Context, msg message.Message) error {
+			if next == nil {
+				return message.ErrNilHandler
+			}
+			return i.Do(ctx, consumer, msg.ID(), func(txCtx context.Context) error {
+				return next(txCtx, msg)
+			})
+		}
+	}
+}
+
+// Run periodically purges inbox records older than WithRetention until
+// Shutdown is called or ctx ends. See "Retention".
+func (i *Inbox) Run(ctx context.Context) error {
+	stopCtx, _, done, err := i.gate.Begin(ctx)
+	if err != nil {
+		if errors.Is(err, lifecycle.ErrStopped) {
+			return nil
+		}
+		return err
+	}
+	defer done()
+
+	ticker := time.NewTicker(i.cfg.purgeInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-stopCtx.Done():
+			return nil
+		case <-ticker.C:
+			i.purge(stopCtx)
+		}
+	}
+}
+
+// Shutdown stops the background purge loop gracefully.
+func (i *Inbox) Shutdown(ctx context.Context) error {
+	return i.gate.Shutdown(ctx)
+}
+
+func (i *Inbox) purge(ctx context.Context) {
+	cutoff := i.cfg.now().Add(-i.cfg.retention)
+	if _, err := i.store.Purge(ctx, cutoff); err != nil && ctx.Err() == nil {
+		i.cfg.logger.LogAttrs(ctx, slog.LevelError, "inbox purge failed", logging.Error(err))
+	}
+}
+
+func validateArgs(consumer, messageID string, fn func(context.Context) error) error {
+	if consumer == "" {
+		return ErrEmptyConsumer
+	}
+	if messageID == "" {
+		return ErrEmptyMessageID
+	}
+	if fn == nil {
+		return ErrNilFunc
+	}
+	return nil
+}
+
+func buildResult(err error, duplicate bool, d time.Duration) observe.Result {
+	switch {
+	case duplicate && err == nil:
+		return observe.Result{Outcome: observe.OutcomeDuplicate, Duration: d}
+	case err == nil:
+		return observe.Result{Outcome: observe.OutcomeSuccess, Duration: d}
+	case errors.Is(err, message.ErrPermanent):
+		return observe.Result{Outcome: observe.OutcomePermanent, Err: err, Duration: d, Final: true}
+	case errors.Is(err, transaction.ErrConflict):
+		return observe.Result{Outcome: observe.OutcomeConflict, Err: err, Duration: d}
+	default:
+		return observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: d}
+	}
+}

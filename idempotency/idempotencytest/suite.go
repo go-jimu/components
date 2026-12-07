@@ -1,0 +1,259 @@
+package idempotencytest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/go-jimu/components/idempotency"
+	"github.com/go-jimu/components/transaction"
+)
+
+// Harness is one empty idempotency.Store under test, the Transactor of its
+// database, and the Transactor of another database whose transactions are
+// foreign to it.
+type Harness struct {
+	Store      idempotency.Store
+	Transactor transaction.Transactor
+	Foreign    transaction.Transactor
+}
+
+// TestStore checks a Store adapter against the idempotency.Store contract; see
+// "Writing a store" in package idempotency.
+func TestStore(t *testing.T, newHarness func(t *testing.T) Harness) {
+	t.Helper()
+	for _, c := range storeCases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			c.run(t, h, time.Now().Truncate(time.Millisecond))
+		})
+	}
+}
+
+var storeCases = []struct {
+	name string
+	run  func(t *testing.T, h Harness, base time.Time)
+}{
+	{"AcquireInProgressCompleteReplay", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "order.create",
+			Key:         "key-1",
+			Fingerprint: "fp-1",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(30 * time.Second),
+			ExpiresAt:   base.Add(24 * time.Hour),
+		}
+		res, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || res.Outcome != idempotency.AcquireNew || res.Lease.Attempt != 1 {
+			t.Fatalf("first Acquire = (%+v, %v), want AcquireNew attempt 1", res, err)
+		}
+
+		// Concurrent duplicate sees AcquireInProgress.
+		dup, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || dup.Outcome != idempotency.AcquireInProgress {
+			t.Fatalf("concurrent Acquire = (%+v, %v), want AcquireInProgress", dup, err)
+		}
+
+		// Complete stores response snapshot.
+		payload := []byte(`{"id":"ord-1"}`)
+		if err := h.Store.Complete(context.Background(), res.Lease, payload, base.Add(24*time.Hour)); err != nil {
+			t.Fatalf("Complete = %v", err)
+		}
+
+		// Later retry sees AcquireCompleted with exact response.
+		replay, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || replay.Outcome != idempotency.AcquireCompleted || !bytes.Equal(replay.Record.Response, payload) {
+			t.Fatalf("replay Acquire = (%+v, %v), want AcquireCompleted with %s", replay, err, payload)
+		}
+	}},
+	{"FingerprintMismatchRejectedInBothStates", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "order.create",
+			Key:         "key-1",
+			Fingerprint: "fp-a",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(30 * time.Second),
+			ExpiresAt:   base.Add(24 * time.Hour),
+		}
+		res, err := h.Store.Acquire(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		other := req
+		other.Fingerprint = "fp-b"
+		if _, err := h.Store.Acquire(context.Background(), other); !errors.Is(err, idempotency.ErrFingerprintMismatch) {
+			t.Fatalf("in-progress mismatch = %v, want ErrFingerprintMismatch", err)
+		}
+
+		if err := h.Store.Complete(context.Background(), res.Lease, []byte("ok"), base.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Store.Acquire(context.Background(), other); !errors.Is(err, idempotency.ErrFingerprintMismatch) {
+			t.Fatalf("completed mismatch = %v, want ErrFingerprintMismatch", err)
+		}
+	}},
+	{"LeaseExpiryTakeoverAndFencing", func(t *testing.T, h Harness, base time.Time) {
+		req1 := idempotency.AcquireRequest{
+			Scope:       "pay",
+			Key:         "key-1",
+			Fingerprint: "fp-1",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(10 * time.Second),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		res1, err := h.Store.Acquire(context.Background(), req1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req2 := req1
+		req2.Owner = "pod-b"
+		req2.Now = base.Add(15 * time.Second)
+		req2.LeaseUntil = req2.Now.Add(10 * time.Second)
+		res2, err := h.Store.Acquire(context.Background(), req2)
+		if err != nil || res2.Outcome != idempotency.AcquireNew || res2.Lease.Attempt != 2 {
+			t.Fatalf("takeover Acquire = (%+v, %v), want AcquireNew attempt 2", res2, err)
+		}
+
+		// Stale owner fenced out on both Complete and Release.
+		if err := h.Store.Complete(context.Background(), res1.Lease, []byte("stale"), base.Add(time.Hour)); !errors.Is(err, idempotency.ErrLeaseLost) {
+			t.Fatalf("stale Complete = %v, want ErrLeaseLost", err)
+		}
+		if err := h.Store.Release(context.Background(), res1.Lease); !errors.Is(err, idempotency.ErrLeaseLost) {
+			t.Fatalf("stale Release = %v, want ErrLeaseLost", err)
+		}
+
+		// Active owner completes cleanly.
+		if err := h.Store.Complete(context.Background(), res2.Lease, []byte("fresh"), base.Add(time.Hour)); err != nil {
+			t.Fatalf("active Complete = %v", err)
+		}
+	}},
+	{"CompleteJoinsTransactionAndRejectsForeign", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "user.create",
+			Key:         "key-tx",
+			Fingerprint: "fp-tx",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(time.Minute),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		res, err := h.Store.Acquire(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Foreign transaction rejected.
+		err = h.Foreign.Within(context.Background(), func(ctx context.Context) error {
+			return h.Store.Complete(ctx, res.Lease, []byte("x"), base.Add(time.Hour))
+		})
+		if !errors.Is(err, transaction.ErrForeignTransaction) {
+			t.Fatalf("foreign tx Complete = %v, want ErrForeignTransaction", err)
+		}
+
+		// Rolled-back transaction leaves record in_progress.
+		rollback := errors.New("abort")
+		err = h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			if err := h.Store.Complete(ctx, res.Lease, []byte("rolled-back"), base.Add(time.Hour)); err != nil {
+				return err
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatalf("Within rollback = %v", err)
+		}
+		check, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || check.Outcome != idempotency.AcquireInProgress {
+			t.Fatalf("after rollback Acquire = (%+v, %v), want AcquireInProgress", check, err)
+		}
+
+		// Committed transaction makes StatusCompleted durable.
+		err = h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			return h.Store.Complete(ctx, res.Lease, []byte("committed"), base.Add(time.Hour))
+		})
+		if err != nil {
+			t.Fatalf("Within commit = %v", err)
+		}
+		replay, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || replay.Outcome != idempotency.AcquireCompleted || string(replay.Record.Response) != "committed" {
+			t.Fatalf("after commit Acquire = (%+v, %v), want committed", replay, err)
+		}
+	}},
+	{"ReleaseFreesInProgressAndRejectsCompleted", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "op",
+			Key:         "key-rel",
+			Fingerprint: "fp-1",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(time.Minute),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		res1, err := h.Store.Acquire(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Release(context.Background(), res1.Lease); err != nil {
+			t.Fatalf("Release = %v", err)
+		}
+
+		// After release, re-acquire starts fresh at Attempt 1 (even with different fingerprint).
+		req.Fingerprint = "fp-new"
+		res2, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || res2.Outcome != idempotency.AcquireNew || res2.Lease.Attempt != 1 {
+			t.Fatalf("re-acquire after release = (%+v, %v)", res2, err)
+		}
+		if err := h.Store.Complete(context.Background(), res2.Lease, []byte("done"), base.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Release(context.Background(), res2.Lease); !errors.Is(err, idempotency.ErrLeaseLost) {
+			t.Fatalf("Release completed = %v, want ErrLeaseLost", err)
+		}
+	}},
+	{"PurgeDeletesExpiredOnly", func(t *testing.T, h Harness, base time.Time) {
+		expiredReq := idempotency.AcquireRequest{
+			Scope: "s", Key: "old", Fingerprint: "f", Owner: "o",
+			Now: base.Add(-2 * time.Hour), LeaseUntil: base.Add(-time.Hour), ExpiresAt: base.Add(-time.Hour),
+		}
+		freshReq := idempotency.AcquireRequest{
+			Scope: "s", Key: "fresh", Fingerprint: "f", Owner: "o",
+			Now: base, LeaseUntil: base.Add(time.Minute), ExpiresAt: base.Add(time.Hour),
+		}
+		r1, err := h.Store.Acquire(context.Background(), expiredReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Complete(context.Background(), r1.Lease, []byte("1"), base.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		r2, err := h.Store.Acquire(context.Background(), freshReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Complete(context.Background(), r2.Lease, []byte("2"), base.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		n, err := h.Store.Purge(context.Background(), base)
+		if err != nil || n != 1 {
+			t.Fatalf("Purge = (%d, %v), want (1, nil)", n, err)
+		}
+		// Fresh record still replays; expired record acquires anew.
+		if res, err := h.Store.Acquire(context.Background(), freshReq); err != nil || res.Outcome != idempotency.AcquireCompleted {
+			t.Fatalf("fresh after Purge = (%+v, %v)", res, err)
+		}
+		reacquire := expiredReq
+		reacquire.Now = base
+		reacquire.LeaseUntil = base.Add(time.Minute)
+		reacquire.ExpiresAt = base.Add(time.Hour)
+		if res, err := h.Store.Acquire(context.Background(), reacquire); err != nil || res.Outcome != idempotency.AcquireNew {
+			t.Fatalf("expired after Purge = (%+v, %v)", res, err)
+		}
+	}},
+}
