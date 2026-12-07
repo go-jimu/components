@@ -531,7 +531,8 @@ func decodeResult[Res any](raw []byte, replayed bool) (Res, bool, error) {
 		return res, replayed, nil
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return res, replayed, fmt.Errorf("idempotency: decode response: %w", err)
+		var zero Res
+		return zero, false, fmt.Errorf("idempotency: decode response: %w", err)
 	}
 	return res, replayed, nil
 }

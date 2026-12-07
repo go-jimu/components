@@ -164,6 +164,22 @@ func TestNewHandlerValidationAndTypeMismatch(t *testing.T) {
 	}
 }
 
+type retryCaptureStore struct {
+	*outboxtest.Store
+	retried chan time.Time
+}
+
+func (s retryCaptureStore) Retry(ctx context.Context, lease outbox.Lease, nextAttemptAt time.Time, cause string) error {
+	err := s.Store.Retry(ctx, lease, nextAttemptAt, cause)
+	if err == nil {
+		select {
+		case s.retried <- nextAttemptAt:
+		default:
+		}
+	}
+	return err
+}
+
 // Intent: when a slow handler expires its lease (not a Shutdown interruption),
 // retry must honor WithBackoff instead of resetting delay to 0.
 func TestLeaseExpirationHonorsBackoff(t *testing.T) {
@@ -173,20 +189,20 @@ func TestLeaseExpirationHonorsBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := outbox.NewRegistry()
-	store := &outboxtest.Store{Manager: manager}
+	baseStore := &outboxtest.Store{Manager: manager}
+	retried := make(chan time.Time, 1)
+	store := retryCaptureStore{Store: baseStore, retried: retried}
 	ob, err := outbox.New(store, reg,
 		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		outbox.WithLease(25*time.Millisecond),
-		outbox.WithPollInterval(45*time.Millisecond),
+		outbox.WithPollInterval(time.Hour),
 		outbox.WithBackoff(retry.Constant(time.Hour, retry.JitterNone)),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	called := make(chan struct{}, 2)
 	if err := outbox.Subscribe(ob, "slow-handler", func(ctx context.Context, _ OrderPaid) error {
-		called <- struct{}{}
 		<-ctx.Done()
 		return ctx.Err()
 	}); err != nil {
@@ -210,12 +226,136 @@ func TestLeaseExpirationHonorsBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	<-called
-	// Wait across multiple poll intervals (45ms, 90ms): once o.retry records
-	// NextAttemptAt = now + 1h, subsequent polls must NOT immediately re-claim.
 	select {
-	case <-called:
-		t.Fatal("handler retried immediately after lease expiry, ignoring WithBackoff")
-	case <-time.After(140 * time.Millisecond):
+	case nextAt := <-retried:
+		if remaining := time.Until(nextAt); remaining < 30*time.Minute {
+			t.Fatalf("NextAttemptAt scheduled in %v, want ~1h backoff", remaining)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for lease-expired handler to record backoff retry")
+	}
+
+	// Claiming right now must return nothing because NextAttemptAt is ~1h away.
+	claimed, err := baseStore.Claim(context.Background(), outbox.ClaimRequest{
+		Handlers:   []string{"slow-handler"},
+		Owner:      "peer",
+		Now:        time.Now(),
+		LeaseUntil: time.Now().Add(time.Minute),
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed %d records immediately after lease expiry, want 0", len(claimed))
+	}
+}
+
+type unsubscribedEvent struct {
+	ID string `json:"id"`
+}
+
+func (unsubscribedEvent) Kind() event.Kind { return "order.unsubscribed" }
+
+func TestSubscribeRollsBackRegistryOnDuplicateHandler(t *testing.T) {
+	reg := outbox.NewRegistry()
+	ob, err := outbox.New(&outboxtest.Store{}, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.Subscribe(ob, "dup-name", func(context.Context, OrderPaid) error { return nil }); err != nil {
+		t.Fatalf("first Subscribe: %v", err)
+	}
+	err = outbox.Subscribe(ob, "dup-name", func(context.Context, unsubscribedEvent) error { return nil })
+	if !errors.Is(err, outbox.ErrDuplicateHandler) {
+		t.Fatalf("duplicate Subscribe = %v, want ErrDuplicateHandler", err)
+	}
+	if reg.Registered(unsubscribedEvent{}.Kind()) {
+		t.Fatal("failed Subscribe left unsubscribedEvent registered in Registry")
+	}
+}
+
+type leaseLostRetryStore struct {
+	*outboxtest.Store
+}
+
+func (s leaseLostRetryStore) Retry(context.Context, outbox.Lease, time.Time, string) error {
+	return outbox.ErrLeaseLost
+}
+
+func TestLeaseLostOnRetryDoesNotDoubleCountHandleAction(t *testing.T) {
+	driver := &transactiontest.Driver{}
+	manager, err := transaction.NewManager(driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := outbox.NewRegistry()
+	store := leaseLostRetryStore{Store: &outboxtest.Store{Manager: manager}}
+
+	var mu sync.Mutex
+	var ops []observe.Operation
+	obs := observe.ObserverFunc(func(ctx context.Context, op observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(observe.Result) {
+			mu.Lock()
+			ops = append(ops, op)
+			mu.Unlock()
+		}
+	})
+
+	ob, err := outbox.New(store, reg,
+		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		outbox.WithObserver(obs),
+		outbox.WithPollInterval(time.Hour),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handled := make(chan struct{}, 1)
+	if err := outbox.Subscribe(ob, "retry-lost", func(context.Context, OrderPaid) error {
+		select {
+		case handled <- struct{}{}:
+		default:
+		}
+		return errors.New("boom")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- ob.Run(context.Background()) }()
+	t.Cleanup(func() {
+		if err := ob.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-runDone; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+
+	if err := manager.Within(context.Background(), func(ctx context.Context) error {
+		return ob.Dispatch(ctx, OrderPaid{OrderID: "ll-1"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-handled
+	// Wait briefly for o.retry -> store.Retry(ErrLeaseLost) to finish.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(ops)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ops) < 2 {
+		t.Fatalf("ops = %+v, want at least 2 observations", ops)
+	}
+	if ops[0].Action != "handle" || ops[1].Action != "retry" {
+		t.Fatalf("ops actions = [%q, %q], want [\"handle\", \"retry\"]", ops[0].Action, ops[1].Action)
 	}
 }

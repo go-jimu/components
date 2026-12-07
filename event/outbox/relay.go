@@ -275,9 +275,11 @@ func (o *Outbox) execute(execCtx context.Context, r Record) {
 		// Even when MarkDone already stored progress, this fenced Advance
 		// verifies the lease still holds before running the next event.
 		if i+1 < len(r.Events) {
+			advanceOp := op
+			advanceOp.Action = "advance"
 			if !o.record(obsCtx, "outbox progress update failed", func(ctx context.Context) error {
 				return o.store.Advance(ctx, lease, i+1)
-			}, op, eventAttrs) {
+			}, advanceOp, eventAttrs) {
 				return
 			}
 		}
@@ -323,16 +325,20 @@ func (o *Outbox) retry(execCtx, logCtx context.Context, lease Lease, cause error
 	}
 	o.cfg.logger.LogAttrs(logCtx, slog.LevelWarn, "outbox handler failed, retrying",
 		append(attrs, slog.Int64("retry_in_ms", delay.Milliseconds()), logging.Error(cause))...)
+	retryOp := op
+	retryOp.Action = "retry"
 	o.record(logCtx, "outbox retry update failed", func(ctx context.Context) error {
 		return o.store.Retry(ctx, lease, time.Now().Add(delay), cause.Error())
-	}, op, attrs)
+	}, retryOp, attrs)
 }
 
 func (o *Outbox) fail(ctx context.Context, lease Lease, cause error, op observe.Operation, attrs []slog.Attr) {
 	o.logError(ctx, "outbox record failed permanently", cause, attrs...)
+	failOp := op
+	failOp.Action = "fail"
 	o.record(ctx, "outbox failure update failed", func(ctx context.Context) error {
 		return o.store.Fail(ctx, lease, cause.Error())
-	}, op, attrs)
+	}, failOp, attrs)
 }
 
 func (o *Outbox) record(ctx context.Context, msg string, update func(context.Context) error, op observe.Operation, attrs []slog.Attr) bool {

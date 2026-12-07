@@ -12,7 +12,17 @@ import (
 
 	"github.com/go-jimu/components/idempotency"
 	"github.com/go-jimu/components/transaction"
+	"github.com/go-jimu/components/transaction/transactiontest"
 )
+
+type statefulTx interface {
+	State() transactiontest.State
+}
+
+type heldEntry struct {
+	ctx context.Context
+	tx  statefulTx
+}
 
 type recordKey struct {
 	scope string
@@ -31,7 +41,7 @@ type Store struct {
 
 	mu      sync.Mutex
 	records map[recordKey]idempotency.Record
-	held    map[recordKey]context.Context
+	held    map[recordKey]heldEntry
 }
 
 var _ idempotency.Store = (*Store)(nil)
@@ -149,15 +159,22 @@ func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response 
 		return err
 	}
 
+	var stx statefulTx
+	if s.Manager != nil {
+		if tx, txErr := s.Manager.Current(ctx); txErr == nil {
+			stx, _ = tx.(statefulTx)
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.checkLeaseLocked(lease); err != nil {
 		return err
 	}
 	if s.held == nil {
-		s.held = make(map[recordKey]context.Context)
+		s.held = make(map[recordKey]heldEntry)
 	}
-	s.held[recordKey{scope: lease.Scope, key: lease.Key}] = ctx
+	s.held[recordKey{scope: lease.Scope, key: lease.Key}] = heldEntry{ctx: ctx, tx: stx}
 	return nil
 }
 
@@ -206,11 +223,20 @@ func (s *Store) Count() int {
 }
 
 func (s *Store) heldLocked(k recordKey) bool {
-	ctx, found := s.held[k]
+	entry, found := s.held[k]
 	if !found {
 		return false
 	}
-	if _, err := transaction.Value(ctx, liveKey{}, func() bool { return true }); err != nil {
+	if entry.tx != nil {
+		switch entry.tx.State() {
+		case transactiontest.Open, transactiontest.Committed:
+			return true
+		default:
+			delete(s.held, k)
+			return false
+		}
+	}
+	if _, err := transaction.Value(entry.ctx, liveKey{}, func() bool { return true }); err != nil {
 		delete(s.held, k)
 		return false
 	}

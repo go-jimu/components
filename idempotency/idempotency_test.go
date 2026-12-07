@@ -462,3 +462,25 @@ func TestGuardUnknownOutcomeAndCompleteLeaseLost(t *testing.T) {
 		t.Fatalf("outcome = %v, want OutcomeLeaseLost", gotOutcome)
 	}
 }
+
+func TestDoDecodeErrorReturnsZeroAndNotReplayed(t *testing.T) {
+	store := &idempotencytest.Store{}
+	guard, _ := idempotency.New(store)
+
+	// Seed a completed record whose response cannot unmarshal into an int.
+	if _, _, err := guard.Execute(context.Background(), "s", "bad-json", "fp", func(context.Context) ([]byte, error) {
+		return []byte(`"not-an-int"`), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, replayed, err := idempotency.Do(context.Background(), guard, "s", "bad-json", "fp", func(context.Context) (int, error) {
+		return 42, nil
+	})
+	if err == nil {
+		t.Fatal("expected decode error")
+	}
+	if got != 0 || replayed {
+		t.Fatalf("on decode error got=(%d, replayed=%v), want (0, false)", got, replayed)
+	}
+}

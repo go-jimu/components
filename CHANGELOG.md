@@ -38,7 +38,7 @@
 - Added: single-type-parameter generic handler adapters and one-step binding
   (go-jimu/components#99): `event.NewHandler[E]`, `outbox.NewHandler[E]` /
   `outbox.Subscribe[E]` (plus `outbox.Middleware`/`Chain` and idempotent
-  same-type `Registry.Register`), `message.NewHandler[P]` / `message.Bind[P]`
+  same-type `outbox.Register[T]`), `message.NewHandler[P]` / `message.Bind[P]`
   (with `WithKind` and `WithMiddleware`), and `task.RegisterSchema[T]` /
   `task.NewHandler[T]` / `task.Bind[T]`.
 - Added: transactional consumer inbox and write-endpoint idempotency

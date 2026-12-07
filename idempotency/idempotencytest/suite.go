@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -399,5 +401,120 @@ var storeCases = []struct {
 		if err != nil || final.Outcome != idempotency.AcquireCompleted || !bytes.Equal(final.Record.Response, []byte("done")) {
 			t.Fatalf("final Acquire = (%+v, %v), want AcquireCompleted done", final, err)
 		}
+	}},
+	{"ScopeIsolation", func(t *testing.T, h Harness, base time.Time) {
+		reqA := idempotency.AcquireRequest{
+			Scope: "order.create", Key: "shared-key", Fingerprint: "fp-a", Owner: "pod-a",
+			Now: base, LeaseUntil: base.Add(time.Minute), ExpiresAt: base.Add(time.Hour),
+		}
+		reqB := reqA
+		reqB.Scope = "payment.charge"
+		reqB.Fingerprint = "fp-b"
+
+		rA, err := h.Store.Acquire(context.Background(), reqA)
+		if err != nil || rA.Outcome != idempotency.AcquireNew {
+			t.Fatalf("Acquire scope A = (%+v, %v)", rA, err)
+		}
+		rB, err := h.Store.Acquire(context.Background(), reqB)
+		if err != nil || rB.Outcome != idempotency.AcquireNew {
+			t.Fatalf("Acquire scope B = (%+v, %v), want independent AcquireNew", rB, err)
+		}
+		if err := h.Store.Complete(context.Background(), rA.Lease, []byte("resp-a"), base.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Complete(context.Background(), rB.Lease, []byte("resp-b"), base.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		replayA, err := h.Store.Acquire(context.Background(), reqA)
+		if err != nil || replayA.Outcome != idempotency.AcquireCompleted || string(replayA.Record.Response) != "resp-a" {
+			t.Fatalf("replay A = (%+v, %v)", replayA, err)
+		}
+		replayB, err := h.Store.Acquire(context.Background(), reqB)
+		if err != nil || replayB.Outcome != idempotency.AcquireCompleted || string(replayB.Record.Response) != "resp-b" {
+			t.Fatalf("replay B = (%+v, %v)", replayB, err)
+		}
+	}},
+	{"RepeatCompleteRejectedWithErrLeaseLost", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope: "order.create", Key: "repeat-complete", Fingerprint: "fp-1", Owner: "pod-a",
+			Now: base, LeaseUntil: base.Add(time.Minute), ExpiresAt: base.Add(time.Hour),
+		}
+		r1, err := h.Store.Acquire(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Complete(context.Background(), r1.Lease, []byte("first"), base.Add(time.Hour)); err != nil {
+			t.Fatalf("first Complete = %v", err)
+		}
+		if err := h.Store.Complete(context.Background(), r1.Lease, []byte("second"), base.Add(time.Hour)); !errors.Is(err, idempotency.ErrLeaseLost) {
+			t.Fatalf("repeat Complete = %v, want ErrLeaseLost", err)
+		}
+		replay, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || string(replay.Record.Response) != "first" {
+			t.Fatalf("replay = (%+v, %v), want first", replay, err)
+		}
+	}},
+	{"ConcurrentAcquireIsExclusive", func(t *testing.T, h Harness, base time.Time) {
+		const workers = 12
+		runRace := func(key string, now time.Time) {
+			t.Helper()
+			start := make(chan struct{})
+			type outcome struct {
+				res idempotency.AcquireResult
+				err error
+			}
+			results := make(chan outcome, workers)
+			var wg sync.WaitGroup
+			for i := range workers {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					<-start
+					res, err := h.Store.Acquire(context.Background(), idempotency.AcquireRequest{
+						Scope:       "race.scope",
+						Key:         key,
+						Fingerprint: "fp-race",
+						Owner:       fmt.Sprintf("pod-%d", id),
+						Now:         now,
+						LeaseUntil:  now.Add(time.Minute),
+						ExpiresAt:   now.Add(time.Hour),
+					})
+					results <- outcome{res: res, err: err}
+				}(i)
+			}
+			close(start)
+			wg.Wait()
+			close(results)
+
+			var acquired, inProgress int
+			for out := range results {
+				if out.err != nil {
+					t.Fatalf("concurrent Acquire(%s) unexpected error: %v", key, out.err)
+				}
+				switch out.res.Outcome {
+				case idempotency.AcquireNew:
+					acquired++
+				case idempotency.AcquireInProgress:
+					inProgress++
+				default:
+					t.Fatalf("unexpected outcome %v", out.res.Outcome)
+				}
+			}
+			if acquired != 1 || inProgress != workers-1 {
+				t.Fatalf("Acquire(%s): acquired=%d inProgress=%d, want 1 and %d", key, acquired, inProgress, workers-1)
+			}
+		}
+
+		// 1. Fresh key race.
+		runRace("fresh-key", base)
+
+		// 2. Expired lease takeover race.
+		if _, err := h.Store.Acquire(context.Background(), idempotency.AcquireRequest{
+			Scope: "race.scope", Key: "expired-key", Fingerprint: "fp-race", Owner: "pod-orig",
+			Now: base, LeaseUntil: base.Add(10 * time.Second), ExpiresAt: base.Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		runRace("expired-key", base.Add(20*time.Second))
 	}},
 }

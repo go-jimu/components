@@ -242,4 +242,7 @@ func TestMessageObservingClosesSpanOnPanicAndNopPropagating(t *testing.T) {
 	if err := message.Observing(obs)(nil)(context.Background(), msg); !errors.Is(err, message.ErrNilHandler) {
 		t.Fatalf("Observing nil next = %v, want ErrNilHandler", err)
 	}
+	if err := message.Logging(nil)(nil)(context.Background(), msg); !errors.Is(err, message.ErrNilHandler) {
+		t.Fatalf("Logging nil next = %v, want ErrNilHandler", err)
+	}
 }

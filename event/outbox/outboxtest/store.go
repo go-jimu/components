@@ -14,7 +14,17 @@ import (
 
 	"github.com/go-jimu/components/event/outbox"
 	"github.com/go-jimu/components/transaction"
+	"github.com/go-jimu/components/transaction/transactiontest"
 )
+
+type statefulTx interface {
+	State() transactiontest.State
+}
+
+type heldEntry struct {
+	ctx context.Context
+	tx  statefulTx
+}
 
 // Store is an in-memory outbox.Store. Insert and Advance in a transaction
 // apply once that transaction commits. The zero value joins the transactions
@@ -28,8 +38,8 @@ type Store struct {
 	mu      sync.Mutex
 	seq     int
 	records map[string]*stored
-	// held maps a record ID to the ctx of the transaction that advanced it.
-	held map[string]context.Context
+	// held maps a record ID to the transaction that advanced it.
+	held map[string]heldEntry
 }
 
 type stored struct {
@@ -103,31 +113,54 @@ func (s *Store) Advance(ctx context.Context, lease outbox.Lease, progress int) e
 	if err := s.check(lease); err != nil {
 		return err
 	}
-	err := transaction.AfterCommit(ctx, func(context.Context) { _ = s.update(lease, apply) })
+	err := transaction.AfterCommit(ctx, func(context.Context) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.held, lease.RecordID)
+		if st, err := s.leased(lease); err == nil {
+			apply(&st.record)
+			st.record.UpdatedAt = time.Now()
+		}
+	})
 	switch {
 	case errors.Is(err, transaction.ErrNoTransaction):
 		return s.update(lease, apply)
 	case err != nil:
 		return err
 	}
+	var stx statefulTx
+	if s.Manager != nil {
+		if tx, txErr := s.Manager.Current(ctx); txErr == nil {
+			stx, _ = tx.(statefulTx)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.held == nil {
-		s.held = make(map[string]context.Context)
+		s.held = make(map[string]heldEntry)
 	}
-	s.held[lease.RecordID] = ctx
+	s.held[lease.RecordID] = heldEntry{ctx: ctx, tx: stx}
 	return nil
 }
 
 type liveKey struct{}
 
-// heldLocked reports whether a live transaction holds the record id.
+// heldLocked reports whether a live or committing transaction holds the record id.
 func (s *Store) heldLocked(id string) bool {
-	ctx, found := s.held[id]
+	entry, found := s.held[id]
 	if !found {
 		return false
 	}
-	if _, err := transaction.Value(ctx, liveKey{}, func() bool { return true }); err != nil {
+	if entry.tx != nil {
+		switch entry.tx.State() {
+		case transactiontest.Open, transactiontest.Committed:
+			return true
+		default:
+			delete(s.held, id)
+			return false
+		}
+	}
+	if _, err := transaction.Value(entry.ctx, liveKey{}, func() bool { return true }); err != nil {
 		delete(s.held, id) // the transaction has ended
 		return false
 	}

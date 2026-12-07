@@ -12,7 +12,12 @@ import (
 
 	"github.com/go-jimu/components/message/inbox"
 	"github.com/go-jimu/components/transaction"
+	"github.com/go-jimu/components/transaction/transactiontest"
 )
+
+type statefulTx interface {
+	State() transactiontest.State
+}
 
 type recordKey struct {
 	consumer  string
@@ -24,11 +29,13 @@ type stagedKey struct{ store *Store }
 type stagedBatch struct {
 	mu      sync.Mutex
 	hooked  bool
+	seen    map[recordKey]struct{}
 	records map[recordKey]time.Time
 }
 
 type heldEntry struct {
 	ctx   context.Context
+	tx    statefulTx
 	batch *stagedBatch
 }
 
@@ -63,10 +70,20 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 	}
 
 	batch, err := transaction.Value(ctx, stagedKey{s}, func() *stagedBatch {
-		return &stagedBatch{records: make(map[recordKey]time.Time)}
+		return &stagedBatch{
+			seen:    make(map[recordKey]struct{}),
+			records: make(map[recordKey]time.Time),
+		}
 	})
 	if err != nil {
 		return err
+	}
+
+	var stx statefulTx
+	if s.Manager != nil {
+		if tx, txErr := s.Manager.Current(ctx); txErr == nil {
+			stx, _ = tx.(statefulTx)
+		}
 	}
 
 	key := recordKey{consumer: consumer, messageID: messageID}
@@ -74,7 +91,7 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 	batch.mu.Lock()
 	defer batch.mu.Unlock()
 
-	if _, exists := batch.records[key]; exists {
+	if _, exists := batch.seen[key]; exists {
 		return inbox.ErrDuplicate
 	}
 
@@ -93,7 +110,7 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 	if s.held == nil {
 		s.held = make(map[recordKey]heldEntry)
 	}
-	s.held[key] = heldEntry{ctx: ctx, batch: batch}
+	s.held[key] = heldEntry{ctx: ctx, tx: stx, batch: batch}
 	s.mu.Unlock()
 
 	if !batch.hooked {
@@ -109,6 +126,7 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 		}
 		batch.hooked = true
 	}
+	batch.seen[key] = struct{}{}
 	batch.records[key] = processedAt
 	return nil
 }
@@ -117,6 +135,15 @@ func (s *Store) heldLocked(k recordKey) (heldEntry, bool) {
 	entry, found := s.held[k]
 	if !found {
 		return heldEntry{}, false
+	}
+	if entry.tx != nil {
+		switch entry.tx.State() {
+		case transactiontest.Open, transactiontest.Committed:
+			return entry, true
+		default:
+			delete(s.held, k)
+			return heldEntry{}, false
+		}
 	}
 	if _, err := transaction.Value(entry.ctx, liveKey{}, func() bool { return true }); err != nil {
 		delete(s.held, k)
@@ -131,6 +158,8 @@ func (s *Store) commitBatch(ctx context.Context, batch *stagedBatch) error {
 	for k, v := range batch.records {
 		snapshot[k] = v
 	}
+	clear(batch.records)
+	batch.hooked = false
 	batch.mu.Unlock()
 
 	s.mu.Lock()

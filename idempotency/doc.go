@@ -23,8 +23,12 @@
 //	)
 //
 // For non-transactional writes (such as calling an external payment API), use
-// Do or Execute instead. Do and DoWithin encode Res as JSON for the replay
-// snapshot; for protobuf or custom binary payloads, use ExecuteWithin or
+// Do or Execute outside any local transaction. If an external call fails with
+// an ambiguous outcome (such as a network timeout after the remote side may
+// have applied the write), wrap the error with transaction.ErrOutcomeUnknown so
+// Guard keeps the lease held until it expires instead of releasing it for
+// immediate duplicate execution. Do and DoWithin encode Res as JSON for the
+// replay snapshot; for protobuf or custom binary payloads, use ExecuteWithin or
 // Execute directly and compute deterministic fingerprints with FingerprintBytes
 // (for example with proto.MarshalOptions{Deterministic: true}).
 //
@@ -72,12 +76,14 @@
 // A technology adapter implements Store over the database that
 // transaction.Manager runs on:
 //
-//  1. Acquire atomically inserts a new StatusInProgress record (or reclaims an
-//     expired record or expired in-progress lease), checking Fingerprint before
-//     returning AcquireCompleted, AcquireInProgress, or taking over an expired
-//     in-progress lease (returning ErrFingerprintMismatch on mismatch). Acquire
-//     must NOT treat an active unexpired lease (StatusInProgress with
-//     LeaseUntil > Now) as expired even if ExpiresAt <= Now.
+//  1. Acquire runs outside any caller transaction on ctx (on the store's own
+//     connection pool) and atomically inserts a new StatusInProgress record (or
+//     reclaims an expired record or expired in-progress lease), checking
+//     Fingerprint before returning AcquireCompleted, AcquireInProgress, or
+//     taking over an expired in-progress lease (returning
+//     ErrFingerprintMismatch on mismatch). Acquire must NOT treat an active
+//     unexpired lease (StatusInProgress with LeaseUntil > Now) as expired even
+//     if ExpiresAt <= Now.
 //  2. Complete transitions StatusInProgress to StatusCompleted fenced by
 //     Lease(Owner, Attempt), returning ErrLeaseLost otherwise. When ctx
 //     carries an active transaction of the Store's database, Complete writes
@@ -85,10 +91,12 @@
 //     concurrent Acquire cannot steal an expiring lease while commit is in
 //     flight; in another database's transaction it returns
 //     transaction.ErrForeignTransaction.
-//  3. Release deletes a StatusInProgress record fenced by Lease, returning
-//     ErrLeaseLost if already completed or taken over.
-//  4. Purge deletes records whose ExpiresAt < before while preserving active
-//     unexpired leases (StatusInProgress with LeaseUntil >= before).
+//  3. Release runs outside any caller transaction on ctx and deletes a
+//     StatusInProgress record fenced by Lease, returning ErrLeaseLost if
+//     already completed or taken over.
+//  4. Purge runs outside any caller transaction on ctx and deletes records
+//     whose ExpiresAt < before while preserving active unexpired leases
+//     (StatusInProgress with LeaseUntil >= before).
 //
 // The adapter is done when idempotencytest.TestStore passes against it on a
 // real database.

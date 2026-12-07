@@ -33,12 +33,17 @@ func NewRegistry() *Registry {
 // ErrInvalidEvent wrapped when the Kind is empty, the zero value cannot report
 // it, or only *T has a Validate method. See "Events".
 func Register[T event.Event](r *Registry) error {
+	_, err := registerWithRollback[T](r)
+	return err
+}
+
+func registerWithRollback[T event.Event](r *Registry) (func(), error) {
 	if r == nil {
-		return ErrNilRegistry
+		return nil, ErrNilRegistry
 	}
 	kind, err := validateEventType[T]()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	typ := reflect.TypeFor[T]()
 
@@ -46,9 +51,9 @@ func Register[T event.Event](r *Registry) error {
 	defer r.mu.Unlock()
 	if existing, found := r.kinds[kind]; found {
 		if existing.typ == typ {
-			return nil
+			return func() {}, nil
 		}
-		return fmt.Errorf("%w: %s already bound to %s, cannot bind %s", ErrDuplicateKind, kind, existing.typ, typ)
+		return nil, fmt.Errorf("%w: %s already bound to %s, cannot bind %s", ErrDuplicateKind, kind, existing.typ, typ)
 	}
 	r.kinds[kind] = registration{
 		typ: typ,
@@ -63,7 +68,13 @@ func Register[T event.Event](r *Registry) error {
 			return e, nil
 		},
 	}
-	return nil
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if cur, found := r.kinds[kind]; found && cur.typ == typ {
+			delete(r.kinds, kind)
+		}
+	}, nil
 }
 
 func validateEventType[T event.Event]() (event.Kind, error) {

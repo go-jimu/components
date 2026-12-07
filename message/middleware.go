@@ -55,6 +55,12 @@ func Logging(logger *slog.Logger) Middleware {
 	}
 	return func(next HandleFunc) HandleFunc {
 		return func(ctx context.Context, msg Message) error {
+			if next == nil {
+				return ErrNilHandler
+			}
+			if !logger.Enabled(ctx, slog.LevelDebug) {
+				return next(ctx, msg)
+			}
 			startedAt := time.Now()
 			err := next(ctx, msg)
 			attrs := make([]slog.Attr, 0, 5)

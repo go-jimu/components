@@ -1521,4 +1521,19 @@ func TestDispatcherLifecycleStates(t *testing.T) {
 		cancel()
 		require.ErrorIs(t, d.Start(ctx), context.Canceled)
 	})
+
+	t.Run("repeat shutdown with expired ctx after clean stop does not interrupt", func(t *testing.T) {
+		var interrupted atomic.Int32
+		d := newStartedDispatcher(t, inmem.WithShutdownInterruptedHandler(func(inmem.ShutdownInterruptedContext) {
+			interrupted.Add(1)
+		}))
+		require.NoError(t, d.Shutdown(context.Background()))
+
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		for range 50 {
+			require.NoError(t, d.Shutdown(canceledCtx))
+		}
+		require.Zero(t, interrupted.Load(), "repeat Shutdown(canceledCtx) falsely reported interruption")
+	})
 }

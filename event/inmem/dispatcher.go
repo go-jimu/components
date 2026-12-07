@@ -60,6 +60,9 @@ type sourceContextKey struct{}
 // event being handled, detached from its cancellation and deadline. It reports
 // false for contexts not created by a Dispatcher.
 func SourceContext(ctx context.Context) (context.Context, bool) {
+	if ctx == nil {
+		return nil, false
+	}
 	source, ok := ctx.Value(sourceContextKey{}).(context.Context)
 	return source, ok
 }
@@ -71,6 +74,11 @@ type queued struct {
 	event   event.Event
 	source  context.Context
 	carrier observe.Carrier
+}
+
+type subscribedHandler struct {
+	handler event.Handler
+	name    string
 }
 
 // Dispatcher handles domain events in memory with a pool of workers, ordered
@@ -90,7 +98,7 @@ type Dispatcher struct {
 	forced                     bool // Shutdown's ctx ended; workers stop
 	nextSeq                    uint64
 	done                       chan struct{}
-	handlers                   map[event.Kind][]event.Handler
+	handlers                   map[event.Kind][]subscribedHandler
 	logger                     *slog.Logger
 	propagator                 observe.Propagator
 	observer                   observe.Observer
@@ -122,7 +130,7 @@ func New(opts ...Option) *Dispatcher {
 		spaceFreed:       make(chan struct{}),
 		inFlight:         make(map[uint64]queued),
 		busyKeys:         make(map[string]struct{}),
-		handlers:         make(map[event.Kind][]event.Handler),
+		handlers:         make(map[event.Kind][]subscribedHandler),
 		logger:           slog.Default(),
 		propagator:       observe.NopPropagator(),
 		observer:         observe.NopObserver(),
@@ -197,8 +205,12 @@ func (d *Dispatcher) Subscribe(handler event.Handler) {
 	if d.closing {
 		return
 	}
+	entry := subscribedHandler{
+		handler: handler,
+		name:    fmt.Sprintf("%T", handler),
+	}
 	for _, kind := range handler.Listening() {
-		d.handlers[kind] = append(d.handlers[kind], handler)
+		d.handlers[kind] = append(d.handlers[kind], entry)
 	}
 }
 
@@ -263,7 +275,7 @@ func (d *Dispatcher) DispatchAll(ctx context.Context, events []event.Event) erro
 				d.nextSeq++
 				item.seq = d.nextSeq
 				item.source = source
-				item.carrier = carrier
+				item.carrier = carrier.Clone()
 				d.queue = append(d.queue, item)
 			}
 			d.ready.Broadcast()
@@ -364,6 +376,15 @@ func (d *Dispatcher) Shutdown(ctx context.Context) error {
 	}
 	if started {
 		d.logger.LogAttrs(ctx, slog.LevelInfo, "domain event dispatcher shutting down")
+	}
+
+	select {
+	case <-done:
+		if started {
+			d.logger.LogAttrs(ctx, slog.LevelInfo, "domain event dispatcher stopped")
+		}
+		return nil
+	default:
 	}
 
 	select {
@@ -537,7 +558,7 @@ func (d *Dispatcher) handleEvent(item queued) {
 	ev := item.event
 
 	d.mu.Lock()
-	handlers := append([]event.Handler(nil), d.handlers[ev.Kind()]...)
+	handlers := append([]subscribedHandler(nil), d.handlers[ev.Kind()]...)
 	d.mu.Unlock()
 
 	if len(handlers) == 0 {
@@ -549,14 +570,15 @@ func (d *Dispatcher) handleEvent(item queued) {
 		return
 	}
 
-	for _, handler := range handlers {
-		d.handleOne(item, handler)
+	for _, entry := range handlers {
+		d.handleOne(item, entry)
 	}
 }
 
-func (d *Dispatcher) handleOne(item queued, handler event.Handler) {
+func (d *Dispatcher) handleOne(item queued, entry subscribedHandler) {
 	ev := item.event
-	handlerName := fmt.Sprintf("%T", handler)
+	handler := entry.handler
+	handlerName := entry.name
 	ctx, cancel := d.handlerContext(item)
 	defer cancel()
 

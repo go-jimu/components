@@ -113,7 +113,9 @@ func NewHandler[E event.Event](name string, fn func(context.Context, E) error, o
 
 // Subscribe registers event type E in ob's Registry and subscribes a typed
 // Handler under name in one step, preventing missing registrations or
-// value/pointer type mismatches. See "Handlers".
+// value/pointer type mismatches. If ob.Subscribe fails, any newly added
+// Registry entry is rolled back so ob's Registry is not left partially
+// populated. See "Handlers".
 func Subscribe[E event.Event](ob *Outbox, name string, fn func(context.Context, E) error, opts ...HandlerOption) error {
 	if ob == nil {
 		return ErrInvalidHandler
@@ -122,10 +124,15 @@ func Subscribe[E event.Event](ob *Outbox, name string, fn func(context.Context, 
 	if err != nil {
 		return err
 	}
-	if err := Register[E](ob.registry); err != nil {
+	rollback, err := registerWithRollback[E](ob.registry)
+	if err != nil {
 		return err
 	}
-	return ob.Subscribe(h)
+	if err := ob.Subscribe(h); err != nil {
+		rollback()
+		return err
+	}
+	return nil
 }
 
 // Delivery identifies one run of one event. Key is the same on every retry
@@ -161,6 +168,9 @@ type running struct {
 // DeliveryFrom returns the Delivery of the event a Handler runs, from the ctx
 // the Relay passes to Handle.
 func DeliveryFrom(ctx context.Context) (Delivery, bool) {
+	if ctx == nil {
+		return Delivery{}, false
+	}
 	r, ok := ctx.Value(deliveryKey{}).(*running)
 	if !ok {
 		return Delivery{}, false
@@ -172,6 +182,9 @@ func DeliveryFrom(ctx context.Context) (Delivery, bool) {
 // that reads DeliveryFrom. MarkDone on it returns ErrNoDelivery: only the
 // Relay runs a delivery.
 func ContextWithDelivery(ctx context.Context, d Delivery) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return context.WithValue(ctx, deliveryKey{}, &running{delivery: d})
 }
 
@@ -181,6 +194,9 @@ type markKey struct{ run *running }
 // is done, so that transaction's writes take effect exactly once; see
 // "Handlers".
 func MarkDone(ctx context.Context) error {
+	if ctx == nil {
+		return ErrNoDelivery
+	}
 	r, ok := ctx.Value(deliveryKey{}).(*running)
 	if !ok || !r.active.Load() {
 		return ErrNoDelivery

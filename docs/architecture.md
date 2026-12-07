@@ -190,7 +190,7 @@ type Attempt struct {
 func WithMaxAttempts(n int) Option            // default 3 (n >= 1)
 func WithUnlimitedAttempts() Option           // bound via ctx / WithMaxElapsed
 func WithMaxElapsed(d time.Duration) Option
-func WithBackoff(b Backoff) Option            // default Exponential{}
+func WithBackoff(b Backoff) Option            // default Exponential(ExponentialConfig{})
 func WithIf(pred func(error) bool) Option     // required (or WithErrors)
 func WithErrors(targets ...error) Option
 func WithOnRetry(fn func(Attempt)) Option
