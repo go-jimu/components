@@ -29,9 +29,9 @@ var (
 	// ErrNilStore reports that New received a nil Store.
 	ErrNilStore = errors.New("inbox: store is nil")
 	// ErrNilTransactor reports that New received a nil transaction.Transactor
-	// when Do or Middleware requires one.
+	// when Within or Middleware requires one.
 	ErrNilTransactor = errors.New("inbox: transactor is nil")
-	// ErrNilFunc reports that Do or DoInTx received a nil callback.
+	// ErrNilFunc reports that Within or JoinTx received a nil callback.
 	ErrNilFunc = errors.New("inbox: handler function is nil")
 )
 
@@ -39,9 +39,10 @@ var (
 // database managed by transaction.Manager. See "Writing a store".
 type Store interface {
 	// Record atomically inserts (consumer, messageID) inside the active
-	// transaction on ctx. It returns ErrDuplicate if already present,
-	// transaction.ErrNoTransaction outside a transaction, or
-	// transaction.ErrForeignTransaction in another database's transaction.
+	// transaction on ctx. It returns ErrDuplicate if already present — leaving
+	// the transaction active and committable — transaction.ErrNoTransaction
+	// outside a transaction, or transaction.ErrForeignTransaction in another
+	// database's transaction.
 	Record(ctx context.Context, consumer, messageID string, processedAt time.Time) error
 	// Purge deletes records with processedAt < before and returns the count.
 	Purge(ctx context.Context, before time.Time) (int64, error)
@@ -130,7 +131,7 @@ type Inbox struct {
 var _ lifecycle.Runner = (*Inbox)(nil)
 
 // New returns an Inbox backed by store and tx. tx may be nil only if the
-// caller exclusively uses DoInTx and Run. It returns ErrNilStore when store is
+// caller exclusively uses JoinTx and Run. It returns ErrNilStore when store is
 // nil.
 func New(store Store, tx transaction.Transactor, opts ...Option) (*Inbox, error) {
 	if store == nil {
@@ -149,11 +150,11 @@ func New(store Store, tx transaction.Transactor, opts ...Option) (*Inbox, error)
 	}, nil
 }
 
-// Do runs fn inside one local transaction alongside Store.Record(consumer,
-// messageID). When the message was already processed (ErrDuplicate), Do
+// Within runs fn inside one local transaction alongside Store.Record(consumer,
+// messageID). When the message was already processed (ErrDuplicate), Within
 // short-circuits and returns nil without calling fn. When fn returns an error,
 // the transaction rolls back both business writes and the inbox record.
-func (i *Inbox) Do(ctx context.Context, consumer, messageID string, fn func(context.Context) error) error {
+func (i *Inbox) Within(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (err error) {
 	if i.tx == nil {
 		return ErrNilTransactor
 	}
@@ -161,14 +162,22 @@ func (i *Inbox) Do(ctx context.Context, consumer, messageID string, fn func(cont
 		return err
 	}
 	startedAt := time.Now()
-	obsCtx, end := i.cfg.observer.Start(ctx, observe.Operation{
+	obsCtx, end := observe.Start(ctx, i.cfg.observer, observe.Operation{
 		Component: "message.inbox",
 		Action:    "handle",
 		Handler:   consumer,
 		ID:        messageID,
 	})
 	var duplicate bool
-	err := i.tx.Within(obsCtx, func(txCtx context.Context) error {
+	panicked := true
+	defer func() {
+		if panicked {
+			end(observe.Result{Outcome: observe.OutcomePanic, Final: true, Duration: time.Since(startedAt)})
+			return
+		}
+		end(buildResult(err, duplicate, time.Since(startedAt)))
+	}()
+	err = i.tx.Within(obsCtx, func(txCtx context.Context) error {
 		if recErr := i.store.Record(txCtx, consumer, messageID, i.cfg.now()); recErr != nil {
 			if errors.Is(recErr, ErrDuplicate) {
 				duplicate = true
@@ -178,46 +187,58 @@ func (i *Inbox) Do(ctx context.Context, consumer, messageID string, fn func(cont
 		}
 		return fn(txCtx)
 	})
-	end(buildResult(err, duplicate, time.Since(startedAt)))
+	panicked = false
 	return err
 }
 
-// DoInTx records (consumer, messageID) and runs fn inside a transaction that
+// JoinTx records (consumer, messageID) and runs fn inside a transaction that
 // ctx already carries. When the message was already processed (ErrDuplicate),
-// DoInTx short-circuits and returns nil without calling fn.
-func (i *Inbox) DoInTx(ctx context.Context, consumer, messageID string, fn func(context.Context) error) error {
+// JoinTx short-circuits and returns nil without calling fn, leaving the
+// caller's transaction active and committable.
+func (i *Inbox) JoinTx(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (err error) {
 	if err := validateArgs(consumer, messageID, fn); err != nil {
 		return err
 	}
 	startedAt := time.Now()
-	obsCtx, end := i.cfg.observer.Start(ctx, observe.Operation{
+	obsCtx, end := observe.Start(ctx, i.cfg.observer, observe.Operation{
 		Component: "message.inbox",
 		Action:    "handle",
 		Handler:   consumer,
 		ID:        messageID,
 	})
+	var duplicate bool
+	panicked := true
+	defer func() {
+		if panicked {
+			end(observe.Result{Outcome: observe.OutcomePanic, Final: true, Duration: time.Since(startedAt)})
+			return
+		}
+		end(buildResult(err, duplicate, time.Since(startedAt)))
+	}()
 	if recErr := i.store.Record(obsCtx, consumer, messageID, i.cfg.now()); recErr != nil {
 		if errors.Is(recErr, ErrDuplicate) {
-			end(observe.Result{Outcome: observe.OutcomeDuplicate, Duration: time.Since(startedAt)})
+			duplicate = true
+			panicked = false
 			return nil
 		}
-		end(observe.Result{Outcome: observe.OutcomeError, Err: recErr, Duration: time.Since(startedAt)})
-		return recErr
+		err = recErr
+		panicked = false
+		return err
 	}
-	err := fn(obsCtx)
-	end(buildResult(err, false, time.Since(startedAt)))
+	err = fn(obsCtx)
+	panicked = false
 	return err
 }
 
 // Middleware wraps a message.HandleFunc so every delivered message runs inside
-// Inbox.Do(ctx, consumer, msg.ID(), ...). See "Middleware".
+// Inbox.Within(ctx, consumer, msg.ID(), ...). See "Middleware".
 func (i *Inbox) Middleware(consumer string) message.Middleware {
 	return func(next message.HandleFunc) message.HandleFunc {
 		return func(ctx context.Context, msg message.Message) error {
 			if next == nil {
 				return message.ErrNilHandler
 			}
-			return i.Do(ctx, consumer, msg.ID(), func(txCtx context.Context) error {
+			return i.Within(ctx, consumer, msg.ID(), func(txCtx context.Context) error {
 				return next(txCtx, msg)
 			})
 		}
@@ -227,7 +248,7 @@ func (i *Inbox) Middleware(consumer string) message.Middleware {
 // Run periodically purges inbox records older than WithRetention until
 // Shutdown is called or ctx ends. See "Retention".
 func (i *Inbox) Run(ctx context.Context) error {
-	stopCtx, _, done, err := i.gate.Begin(ctx)
+	stopCtx, workCtx, done, err := i.gate.Begin(ctx)
 	if err != nil {
 		if errors.Is(err, lifecycle.ErrStopped) {
 			return nil
@@ -244,7 +265,7 @@ func (i *Inbox) Run(ctx context.Context) error {
 		case <-stopCtx.Done():
 			return nil
 		case <-ticker.C:
-			i.purge(stopCtx)
+			i.purge(workCtx)
 		}
 	}
 }

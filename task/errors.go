@@ -17,6 +17,9 @@ var (
 	ErrUnhandledKind = errors.New("task: kind is unhandled")
 	// ErrDuplicateHandler means a Router already has a handler for the kind.
 	ErrDuplicateHandler = errors.New("task: handler is already registered")
+	// ErrDuplicateKind means a SchemaRegistry already maps the task kind to a
+	// different payload Go type.
+	ErrDuplicateKind = errors.New("task: kind is already registered for another payload type")
 	// ErrDuplicatePayloadType means a SchemaRegistry already maps the payload
 	// Go type to another task kind.
 	ErrDuplicatePayloadType = errors.New("task: payload type is already registered")

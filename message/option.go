@@ -76,11 +76,11 @@ func WithHeaders(headers map[string]string) Option {
 // headers using propagator. A nil propagator is ignored.
 func WithTrace(ctx context.Context, propagator observe.Propagator) Option {
 	return func(cfg *messageConfig) {
-		if propagator == nil || ctx == nil {
+		if propagator == nil || propagator == observe.NopPropagator() || ctx == nil {
 			return
 		}
 		carrier := observe.Carrier{}
-		propagator.Inject(ctx, carrier)
+		observe.Inject(ctx, propagator, carrier)
 		if len(carrier) == 0 {
 			return
 		}

@@ -122,12 +122,17 @@ func Bind[P proto.Message](
 	if err != nil {
 		return err
 	}
-	if err := registry.registerTyped(kind, typ, factory); err != nil {
+	rollback, err := registry.registerTyped(kind, typ, factory)
+	if err != nil {
 		return err
 	}
 	var h Handler = typedHandler[P]{kind: kind, fn: fn}
 	if len(cfg.middleware) > 0 {
 		h = Chain(h, cfg.middleware...)
 	}
-	return subscriber.Subscribe(h)
+	if err := subscriber.Subscribe(h); err != nil {
+		rollback()
+		return err
+	}
+	return nil
 }

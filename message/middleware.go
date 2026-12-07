@@ -77,52 +77,74 @@ func Logging(logger *slog.Logger) Middleware {
 }
 
 // Observing wraps Handle with observe.Observer instrumentation for tracing and
-// metrics. A nil observer defaults to observe.NopObserver().
+// metrics. Unrecovered panics close the observation with observe.OutcomePanic
+// before continuing to unwind. A nil observer defaults to
+// observe.NopObserver().
 func Observing(observer observe.Observer) Middleware {
 	if observer == nil {
 		observer = observe.NopObserver()
 	}
 	return func(next HandleFunc) HandleFunc {
-		return func(ctx context.Context, msg Message) error {
+		return func(ctx context.Context, msg Message) (err error) {
 			startedAt := time.Now()
-			obsCtx, end := observer.Start(ctx, observe.Operation{
+			obsCtx, end := observe.Start(ctx, observer, observe.Operation{
 				Component: "message",
 				Action:    "handle",
 				Kind:      string(msg.Kind()),
 				ID:        msg.ID(),
 				Key:       msg.Key(),
 			})
-			err := next(obsCtx, msg)
-			res := observe.Result{
-				Outcome:  observe.OutcomeSuccess,
-				Duration: time.Since(startedAt),
-			}
-			if err != nil {
-				res.Err = err
-				if errors.Is(err, ErrPermanent) {
-					res.Outcome = observe.OutcomePermanent
-					res.Final = true
-				} else {
-					res.Outcome = observe.OutcomeError
+			panicked := true
+			defer func() {
+				res := observe.Result{
+					Outcome:  observe.OutcomeSuccess,
+					Duration: time.Since(startedAt),
 				}
+				if panicked {
+					res.Outcome = observe.OutcomePanic
+					res.Final = true
+				} else if err != nil {
+					res.Err = err
+					if errors.Is(err, ErrPermanent) {
+						res.Outcome = observe.OutcomePermanent
+						res.Final = true
+					} else {
+						res.Outcome = observe.OutcomeError
+					}
+				}
+				end(res)
+			}()
+			if next == nil {
+				panicked = false
+				return ErrNilHandler
 			}
-			end(res)
+			err = next(obsCtx, msg)
+			panicked = false
 			return err
 		}
 	}
 }
 
 // Propagating extracts cross-boundary trace metadata from msg.Headers() onto
-// ctx before invoking next. A nil propagator defaults to
-// observe.NopPropagator().
+// ctx before invoking next. A nil or no-op propagator skips header cloning.
 func Propagating(propagator observe.Propagator) Middleware {
-	if propagator == nil {
-		propagator = observe.NopPropagator()
+	if propagator == nil || propagator == observe.NopPropagator() {
+		return func(next HandleFunc) HandleFunc {
+			return func(ctx context.Context, msg Message) error {
+				if next == nil {
+					return ErrNilHandler
+				}
+				return next(ctx, msg)
+			}
+		}
 	}
 	return func(next HandleFunc) HandleFunc {
 		return func(ctx context.Context, msg Message) error {
+			if next == nil {
+				return ErrNilHandler
+			}
 			if headers := msg.Headers(); len(headers) > 0 {
-				ctx = propagator.Extract(ctx, observe.Carrier(headers))
+				ctx = observe.Extract(ctx, propagator, observe.Carrier(headers))
 			}
 			return next(ctx, msg)
 		}

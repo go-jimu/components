@@ -163,3 +163,59 @@ func TestNewHandlerValidationAndTypeMismatch(t *testing.T) {
 		t.Fatalf("mismatch err = %v, want ErrPermanent", err)
 	}
 }
+
+// Intent: when a slow handler expires its lease (not a Shutdown interruption),
+// retry must honor WithBackoff instead of resetting delay to 0.
+func TestLeaseExpirationHonorsBackoff(t *testing.T) {
+	driver := &transactiontest.Driver{}
+	manager, err := transaction.NewManager(driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := outbox.NewRegistry()
+	store := &outboxtest.Store{Manager: manager}
+	ob, err := outbox.New(store, reg,
+		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		outbox.WithLease(25*time.Millisecond),
+		outbox.WithPollInterval(45*time.Millisecond),
+		outbox.WithBackoff(retry.Constant(time.Hour, retry.JitterNone)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	called := make(chan struct{}, 2)
+	if err := outbox.Subscribe(ob, "slow-handler", func(ctx context.Context, _ OrderPaid) error {
+		called <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- ob.Run(context.Background()) }()
+	t.Cleanup(func() {
+		if err := ob.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-runDone; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+
+	if err := manager.Within(context.Background(), func(ctx context.Context) error {
+		return ob.Dispatch(ctx, OrderPaid{OrderID: "slow-1"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	<-called
+	// Wait across multiple poll intervals (45ms, 90ms): once o.retry records
+	// NextAttemptAt = now + 1h, subsequent polls must NOT immediately re-claim.
+	select {
+	case <-called:
+		t.Fatal("handler retried immediately after lease expiry, ignoring WithBackoff")
+	case <-time.After(140 * time.Millisecond):
+	}
+}

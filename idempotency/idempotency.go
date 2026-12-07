@@ -62,12 +62,17 @@ var (
 	ErrLeaseLost = errors.New("idempotency: lease lost")
 	// ErrNilStore reports that New received a nil Store.
 	ErrNilStore = errors.New("idempotency: store is nil")
-	// ErrNilTransactor reports that ExecuteInTx or DoInTx received a nil
+	// ErrNilGuard reports that Do or DoWithin received a nil Guard.
+	ErrNilGuard = errors.New("idempotency: guard is nil")
+	// ErrNilTransactor reports that ExecuteWithin or DoWithin received a nil
 	// transaction.Transactor.
 	ErrNilTransactor = errors.New("idempotency: transactor is nil")
-	// ErrNilFunc reports that Execute, ExecuteInTx, Do, or DoInTx received a
-	// nil function.
+	// ErrNilFunc reports that Execute, ExecuteWithin, Do, or DoWithin received
+	// a nil function.
 	ErrNilFunc = errors.New("idempotency: function is nil")
+	// ErrInvalidOutcome reports that Store.Acquire returned an unknown
+	// AcquireOutcome value.
+	ErrInvalidOutcome = errors.New("idempotency: store returned invalid acquire outcome")
 )
 
 // Record holds the persisted state of one (Scope, Key) idempotency entry.
@@ -259,7 +264,9 @@ func New(store Store, opts ...Option) (*Guard, error) {
 
 // Execute runs fn once under (scope, key, fingerprint) outside any local
 // database transaction and persists the returned bytes as the replay snapshot.
-// See "Usage" and "State machine".
+// If fn panics, Execute records observe.OutcomePanic and keeps the in-progress
+// lease held until it expires because an external side effect may already have
+// occurred. See "Usage" and "State machine".
 func (g *Guard) Execute(
 	ctx context.Context,
 	scope, key, fingerprint string,
@@ -269,16 +276,26 @@ func (g *Guard) Execute(
 		return nil, false, err
 	}
 	startedAt := time.Now()
-	obsCtx, end := g.cfg.observer.Start(ctx, observe.Operation{
+	obsCtx, end := observe.Start(ctx, g.cfg.observer, observe.Operation{
 		Component: "idempotency",
 		Action:    "execute",
 		Scope:     scope,
 		Key:       key,
 	})
+	var result observe.Result
+	panicked := true
+	defer func() {
+		elapsed := time.Since(startedAt)
+		if panicked {
+			end(observe.Result{Outcome: observe.OutcomePanic, Final: true, Duration: elapsed})
+			return
+		}
+		result.Duration = elapsed
+		end(result)
+	}()
 
 	now := g.cfg.now()
 	leaseUntil := now.Add(g.cfg.lease)
-	expiresAt := now.Add(g.cfg.ttl)
 	acq, err := g.store.Acquire(obsCtx, AcquireRequest{
 		Scope:       scope,
 		Key:         key,
@@ -286,22 +303,31 @@ func (g *Guard) Execute(
 		Owner:       g.cfg.owner,
 		Now:         now,
 		LeaseUntil:  leaseUntil,
-		ExpiresAt:   expiresAt,
+		ExpiresAt:   g.acquireExpiresAt(now),
 	})
 	if err != nil {
-		end(classifyErr(err, time.Since(startedAt)))
+		result = classifyErr(err)
+		panicked = false
 		return nil, false, err
 	}
 	switch acq.Outcome {
+	case AcquireNew:
+		// Acquired lease; run fn below.
 	case AcquireCompleted:
-		end(observe.Result{Outcome: observe.OutcomeDuplicate, Duration: time.Since(startedAt)})
+		result = observe.Result{Outcome: observe.OutcomeDuplicate}
+		panicked = false
 		return append([]byte(nil), acq.Record.Response...), true, nil
 	case AcquireInProgress:
-		end(observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress, Duration: time.Since(startedAt)})
+		result = observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress}
+		panicked = false
 		return nil, false, ErrInProgress
+	default:
+		result = observe.Result{Outcome: observe.OutcomeError, Err: ErrInvalidOutcome}
+		panicked = false
+		return nil, false, ErrInvalidOutcome
 	}
 
-	workCtx, cancel := context.WithDeadline(obsCtx, leaseUntil)
+	workCtx, cancel := context.WithTimeout(obsCtx, g.cfg.lease)
 	defer cancel()
 
 	resp, fnErr := fn(workCtx)
@@ -309,24 +335,29 @@ func (g *Guard) Execute(
 		if !errors.Is(fnErr, transaction.ErrOutcomeUnknown) {
 			g.release(obsCtx, acq.Lease)
 		}
-		end(classifyErr(fnErr, time.Since(startedAt)))
+		result = classifyErr(fnErr)
+		panicked = false
 		return nil, false, fnErr
 	}
 
 	completeCtx, completeCancel := context.WithTimeout(context.WithoutCancel(obsCtx), storeTimeout)
 	defer completeCancel()
 	if err := g.store.Complete(completeCtx, acq.Lease, resp, g.cfg.now().Add(g.cfg.ttl)); err != nil {
-		end(classifyErr(err, time.Since(startedAt)))
+		result = classifyErr(err)
+		panicked = false
 		return nil, false, err
 	}
-	end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+	result = observe.Result{Outcome: observe.OutcomeSuccess}
+	panicked = false
 	return append([]byte(nil), resp...), false, nil
 }
 
-// ExecuteInTx runs fn inside tx.Within and commits Store.Complete in the SAME
+// ExecuteWithin runs fn inside tx.Within and commits Store.Complete in the SAME
 // transaction, guaranteeing atomic recovery from transaction.ErrOutcomeUnknown.
-// See "Transactions and ErrOutcomeUnknown".
-func (g *Guard) ExecuteInTx(
+// If fn panics before commit begins, tx.Within rolls back the transaction and
+// ExecuteWithin releases the lease so the caller can retry immediately. See
+// "Transactions and ErrOutcomeUnknown".
+func (g *Guard) ExecuteWithin(
 	ctx context.Context,
 	tx transaction.Transactor,
 	scope, key, fingerprint string,
@@ -339,49 +370,86 @@ func (g *Guard) ExecuteInTx(
 		return nil, false, err
 	}
 	startedAt := time.Now()
-	obsCtx, end := g.cfg.observer.Start(ctx, observe.Operation{
+	obsCtx, end := observe.Start(ctx, g.cfg.observer, observe.Operation{
 		Component: "idempotency",
 		Action:    "execute",
 		Scope:     scope,
 		Key:       key,
 	})
+	var (
+		result     observe.Result
+		acq        AcquireResult
+		fnPanicked bool
+	)
+	panicked := true
+	defer func() {
+		elapsed := time.Since(startedAt)
+		if panicked {
+			if fnPanicked {
+				// tx.Within guarantees rollback before re-panicking whenever fn
+				// or Complete panics prior to Commit.
+				g.release(obsCtx, acq.Lease)
+			}
+			end(observe.Result{Outcome: observe.OutcomePanic, Final: true, Duration: elapsed})
+			return
+		}
+		result.Duration = elapsed
+		end(result)
+	}()
 
 	now := g.cfg.now()
 	leaseUntil := now.Add(g.cfg.lease)
-	expiresAt := now.Add(g.cfg.ttl)
-	acq, err := g.store.Acquire(obsCtx, AcquireRequest{
+	acq, err = g.store.Acquire(obsCtx, AcquireRequest{
 		Scope:       scope,
 		Key:         key,
 		Fingerprint: fingerprint,
 		Owner:       g.cfg.owner,
 		Now:         now,
 		LeaseUntil:  leaseUntil,
-		ExpiresAt:   expiresAt,
+		ExpiresAt:   g.acquireExpiresAt(now),
 	})
 	if err != nil {
-		end(classifyErr(err, time.Since(startedAt)))
+		result = classifyErr(err)
+		panicked = false
 		return nil, false, err
 	}
 	switch acq.Outcome {
+	case AcquireNew:
+		// Acquired lease; run tx.Within below.
 	case AcquireCompleted:
-		end(observe.Result{Outcome: observe.OutcomeDuplicate, Duration: time.Since(startedAt)})
+		result = observe.Result{Outcome: observe.OutcomeDuplicate}
+		panicked = false
 		return append([]byte(nil), acq.Record.Response...), true, nil
 	case AcquireInProgress:
-		end(observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress, Duration: time.Since(startedAt)})
+		result = observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress}
+		panicked = false
 		return nil, false, ErrInProgress
+	default:
+		result = observe.Result{Outcome: observe.OutcomeError, Err: ErrInvalidOutcome}
+		panicked = false
+		return nil, false, ErrInvalidOutcome
 	}
 
-	workCtx, cancel := context.WithDeadline(obsCtx, leaseUntil)
+	workCtx, cancel := context.WithTimeout(obsCtx, g.cfg.lease)
 	defer cancel()
 
 	var resp []byte
 	txErr := tx.Within(workCtx, func(txCtx context.Context) error {
+		panicking := true
+		defer func() {
+			if panicking {
+				fnPanicked = true
+			}
+		}()
 		var fnErr error
 		resp, fnErr = fn(txCtx)
 		if fnErr != nil {
+			panicking = false
 			return fnErr
 		}
-		return g.store.Complete(txCtx, acq.Lease, resp, g.cfg.now().Add(g.cfg.ttl))
+		completeErr := g.store.Complete(txCtx, acq.Lease, resp, g.cfg.now().Add(g.cfg.ttl))
+		panicking = false
+		return completeErr
 	})
 	if txErr != nil {
 		// On ErrOutcomeUnknown the commit may already have persisted
@@ -389,15 +457,18 @@ func (g *Guard) ExecuteInTx(
 		if !errors.Is(txErr, transaction.ErrOutcomeUnknown) {
 			g.release(obsCtx, acq.Lease)
 		}
-		end(classifyErr(txErr, time.Since(startedAt)))
+		result = classifyErr(txErr)
+		panicked = false
 		return nil, false, txErr
 	}
-	end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+	result = observe.Result{Outcome: observe.OutcomeSuccess}
+	panicked = false
 	return append([]byte(nil), resp...), false, nil
 }
 
 // Do runs a typed non-transactional operation through Guard.Execute, encoding
-// Res as JSON for the replay snapshot.
+// Res as JSON for the replay snapshot. For protobuf or custom binary payloads,
+// use Guard.Execute directly.
 func Do[Res any](
 	ctx context.Context,
 	g *Guard,
@@ -406,7 +477,7 @@ func Do[Res any](
 ) (Res, bool, error) {
 	var zero Res
 	if g == nil {
-		return zero, false, ErrNilStore
+		return zero, false, ErrNilGuard
 	}
 	if fn == nil {
 		return zero, false, ErrNilFunc
@@ -424,9 +495,10 @@ func Do[Res any](
 	return decodeResult[Res](raw, replayed)
 }
 
-// DoInTx runs a typed transactional operation through Guard.ExecuteInTx,
-// encoding Res as JSON for the replay snapshot.
-func DoInTx[Res any](
+// DoWithin runs a typed transactional operation through Guard.ExecuteWithin,
+// encoding Res as JSON for the replay snapshot. For protobuf or custom binary
+// payloads, use Guard.ExecuteWithin directly.
+func DoWithin[Res any](
 	ctx context.Context,
 	g *Guard,
 	tx transaction.Transactor,
@@ -435,12 +507,12 @@ func DoInTx[Res any](
 ) (Res, bool, error) {
 	var zero Res
 	if g == nil {
-		return zero, false, ErrNilStore
+		return zero, false, ErrNilGuard
 	}
 	if fn == nil {
 		return zero, false, ErrNilFunc
 	}
-	raw, replayed, err := g.ExecuteInTx(ctx, tx, scope, key, fingerprint, func(txCtx context.Context) ([]byte, error) {
+	raw, replayed, err := g.ExecuteWithin(ctx, tx, scope, key, fingerprint, func(txCtx context.Context) ([]byte, error) {
 		val, fnErr := fn(txCtx)
 		if fnErr != nil {
 			return nil, fnErr
@@ -484,7 +556,7 @@ func FingerprintBytes(data []byte) string {
 // Run periodically purges expired records until Shutdown is called or ctx
 // ends. See "Retention".
 func (g *Guard) Run(ctx context.Context) error {
-	stopCtx, _, done, err := g.gate.Begin(ctx)
+	stopCtx, workCtx, done, err := g.gate.Begin(ctx)
 	if err != nil {
 		if errors.Is(err, lifecycle.ErrStopped) {
 			return nil
@@ -501,7 +573,7 @@ func (g *Guard) Run(ctx context.Context) error {
 		case <-stopCtx.Done():
 			return nil
 		case <-ticker.C:
-			g.purge(stopCtx)
+			g.purge(workCtx)
 		}
 	}
 }
@@ -509,6 +581,10 @@ func (g *Guard) Run(ctx context.Context) error {
 // Shutdown stops the background purge loop gracefully.
 func (g *Guard) Shutdown(ctx context.Context) error {
 	return g.gate.Shutdown(ctx)
+}
+
+func (g *Guard) acquireExpiresAt(now time.Time) time.Time {
+	return now.Add(max(g.cfg.ttl, g.cfg.lease))
 }
 
 func (g *Guard) purge(ctx context.Context) {
@@ -540,14 +616,14 @@ func validateArgs(scope, key string, fn func(context.Context) ([]byte, error)) e
 	return nil
 }
 
-func classifyErr(err error, d time.Duration) observe.Result {
+func classifyErr(err error) observe.Result {
 	switch {
 	case errors.Is(err, ErrFingerprintMismatch), errors.Is(err, ErrInProgress), errors.Is(err, transaction.ErrConflict):
-		return observe.Result{Outcome: observe.OutcomeConflict, Err: err, Duration: d}
+		return observe.Result{Outcome: observe.OutcomeConflict, Err: err}
 	case errors.Is(err, ErrLeaseLost):
-		return observe.Result{Outcome: observe.OutcomeLeaseLost, Err: err, Duration: d}
+		return observe.Result{Outcome: observe.OutcomeLeaseLost, Err: err}
 	default:
-		return observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: d}
+		return observe.Result{Outcome: observe.OutcomeError, Err: err}
 	}
 }
 

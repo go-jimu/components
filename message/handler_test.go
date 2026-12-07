@@ -180,3 +180,66 @@ func TestTracePropagationAndObservingMiddleware(t *testing.T) {
 		t.Fatalf("outcomes = %v, want [success permanent]", gotOutcomes)
 	}
 }
+
+type failingSubscriber struct {
+	err error
+}
+
+func (f failingSubscriber) Subscribe(message.Handler) error {
+	return f.err
+}
+
+func TestMessageBindRollsBackOnSubscribeError(t *testing.T) {
+	reg := message.NewPayloadRegistry()
+	subErr := errors.New("subscriber closed")
+
+	err := message.Bind(reg, failingSubscriber{err: subErr}, func(context.Context, message.Message, *wrapperspb.StringValue) error {
+		return nil
+	})
+	if !errors.Is(err, subErr) {
+		t.Fatalf("Bind err = %v, want %v", err, subErr)
+	}
+	if _, err := reg.Resolve(message.KindOf(&wrapperspb.StringValue{})); !errors.Is(err, message.ErrUnknownKind) {
+		t.Fatalf("Resolve after rollback = %v, want ErrUnknownKind", err)
+	}
+}
+
+func TestMessageObservingClosesSpanOnPanicAndNopPropagating(t *testing.T) {
+	var gotRes observe.Result
+	var ended bool
+	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(res observe.Result) {
+			ended = true
+			gotRes = res
+		}
+	})
+
+	msg, err := message.New(message.KindOf(&wrapperspb.StringValue{}), wrapperspb.String("x"), message.WithTrace(context.Background(), observe.NopPropagator()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := message.Propagating(nil)(message.Propagating(observe.NopPropagator())(message.Observing(obs)(func(context.Context, message.Message) error {
+		panic("unrecovered-msg-panic")
+	})))
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = h(context.Background(), msg)
+	}()
+
+	if recovered != "unrecovered-msg-panic" {
+		t.Fatalf("recovered = %v, want unrecovered-msg-panic", recovered)
+	}
+	if !ended || gotRes.Outcome != observe.OutcomePanic || !gotRes.Final {
+		t.Fatalf("ended=%v res=%+v, want ended=true OutcomePanic Final=true", ended, gotRes)
+	}
+
+	if err := message.Propagating(observe.NopPropagator())(nil)(context.Background(), msg); !errors.Is(err, message.ErrNilHandler) {
+		t.Fatalf("nop Propagating nil next = %v, want ErrNilHandler", err)
+	}
+	if err := message.Observing(obs)(nil)(context.Background(), msg); !errors.Is(err, message.ErrNilHandler) {
+		t.Fatalf("Observing nil next = %v, want ErrNilHandler", err)
+	}
+}

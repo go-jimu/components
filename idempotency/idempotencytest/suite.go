@@ -256,4 +256,148 @@ var storeCases = []struct {
 			t.Fatalf("expired after Purge = (%+v, %v)", res, err)
 		}
 	}},
+	{"PurgePreservesActiveLease", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "s",
+			Key:         "active-lease",
+			Fingerprint: "fp-1",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(time.Minute),
+			ExpiresAt:   base.Add(-time.Second), // ExpiresAt in past, LeaseUntil still active
+		}
+		if _, err := h.Store.Acquire(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		n, err := h.Store.Purge(context.Background(), base)
+		if err != nil || n != 0 {
+			t.Fatalf("Purge active lease = (%d, %v), want (0, nil)", n, err)
+		}
+		check, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || check.Outcome != idempotency.AcquireInProgress {
+			t.Fatalf("Acquire after Purge = (%+v, %v), want AcquireInProgress", check, err)
+		}
+	}},
+	{"ExpiredLeaseTakeoverRejectsMismatchedFingerprint", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "pay",
+			Key:         "key-fp",
+			Fingerprint: "fp-a",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(10 * time.Second),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		if _, err := h.Store.Acquire(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+
+		takeover := req
+		takeover.Owner = "pod-b"
+		takeover.Fingerprint = "fp-b"
+		takeover.Now = base.Add(15 * time.Second)
+		takeover.LeaseUntil = takeover.Now.Add(10 * time.Second)
+		if _, err := h.Store.Acquire(context.Background(), takeover); !errors.Is(err, idempotency.ErrFingerprintMismatch) {
+			t.Fatalf("expired lease takeover with wrong fp = %v, want ErrFingerprintMismatch", err)
+		}
+	}},
+	{"ExpiredRecordReacquireAllowsNewFingerprint", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "pay",
+			Key:         "key-exp",
+			Fingerprint: "fp-a",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(10 * time.Second),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		r1, err := h.Store.Acquire(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Store.Complete(context.Background(), r1.Lease, []byte("old"), base.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+
+		// After ExpiresAt (even without Purge), key can be acquired anew with a new fingerprint.
+		reacquire := req
+		reacquire.Fingerprint = "fp-b"
+		reacquire.Now = base.Add(2 * time.Hour)
+		reacquire.LeaseUntil = reacquire.Now.Add(10 * time.Second)
+		reacquire.ExpiresAt = reacquire.Now.Add(time.Hour)
+		r2, err := h.Store.Acquire(context.Background(), reacquire)
+		if err != nil || r2.Outcome != idempotency.AcquireNew || r2.Lease.Attempt != 1 {
+			t.Fatalf("reacquire expired record = (%+v, %v), want AcquireNew attempt 1", r2, err)
+		}
+	}},
+	{"InTxCompleteHoldsLockAgainstConcurrentExpiredLeaseAcquire", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "order.create",
+			Key:         "key-lock",
+			Fingerprint: "fp-1",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(10 * time.Second),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		r1, err := h.Store.Acquire(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		completedInTx := make(chan struct{})
+		txDone := make(chan error, 1)
+		type acqRes struct {
+			res idempotency.AcquireResult
+			err error
+		}
+		peerDone := make(chan acqRes, 1)
+
+		go func() {
+			txDone <- h.Transactor.Within(context.Background(), func(txCtx context.Context) error {
+				if err := h.Store.Complete(txCtx, r1.Lease, []byte("done"), base.Add(time.Hour)); err != nil {
+					close(completedInTx)
+					return err
+				}
+				close(completedInTx)
+				time.Sleep(20 * time.Millisecond)
+				return nil
+			})
+		}()
+
+		go func() {
+			<-completedInTx
+			peerReq := req
+			peerReq.Owner = "pod-b"
+			peerReq.Now = base.Add(15 * time.Second) // past LeaseUntil!
+			peerReq.LeaseUntil = peerReq.Now.Add(10 * time.Second)
+			res, err := h.Store.Acquire(context.Background(), peerReq)
+			peerDone <- acqRes{res: res, err: err}
+		}()
+
+		if err := <-txDone; err != nil {
+			t.Fatalf("committing tx = %v, want nil", err)
+		}
+		peer := <-peerDone
+		if peer.err != nil {
+			t.Fatalf("peer Acquire = %v, want nil", peer.err)
+		}
+		switch peer.res.Outcome {
+		case idempotency.AcquireInProgress:
+			// Expected for non-blocking lock simulation (in-memory store).
+		case idempotency.AcquireCompleted:
+			// Expected for blocking SQL row lock (waits until commit, sees completed).
+			if !bytes.Equal(peer.res.Record.Response, []byte("done")) {
+				t.Fatalf("peer replay response = %q, want done", peer.res.Record.Response)
+			}
+		default:
+			t.Fatalf("peer Acquire stole committing lease: %+v", peer.res)
+		}
+
+		// Final record must be completed with "done".
+		final, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || final.Outcome != idempotency.AcquireCompleted || !bytes.Equal(final.Record.Response, []byte("done")) {
+			t.Fatalf("final Acquire = (%+v, %v), want AcquireCompleted done", final, err)
+		}
+	}},
 }

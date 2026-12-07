@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -134,7 +133,7 @@ func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
 		b.hooked = true
 		if o.cfg.propagator != nil && o.cfg.propagator != observe.NopPropagator() {
 			carrier := observe.Carrier{}
-			o.cfg.propagator.Inject(ctx, carrier)
+			observe.Inject(ctx, o.cfg.propagator, carrier)
 			if len(carrier) > 0 {
 				b.trace = carrier
 			}
@@ -146,16 +145,11 @@ func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
 
 // Shutdown performs two-phase shutdown of the Relay (stopping new claims while
 // letting running records finish until ctx expires, then canceling running
-// handlers) and then shuts down the best-effort dispatcher if configured. See
-// "Shutdown".
+// handlers). The WithBestEffort dispatcher owns its own lifecycle and should
+// be shut down after Outbox (for example, started before Outbox in a
+// lifecycle.Group). See "Shutdown".
 func (o *Outbox) Shutdown(ctx context.Context) error {
-	err := o.gate.Shutdown(ctx)
-	if s, ok := o.cfg.bestEffort.(interface{ Shutdown(context.Context) error }); ok {
-		err = errors.Join(err, s.Shutdown(ctx))
-	} else if c, ok := o.cfg.bestEffort.(interface{ Close(context.Context) error }); ok {
-		err = errors.Join(err, c.Close(ctx))
-	}
-	return err
+	return o.gate.Shutdown(ctx)
 }
 
 // relaying reports whether this Outbox's Relay takes new records.

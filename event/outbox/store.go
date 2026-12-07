@@ -57,7 +57,7 @@ type Record struct {
 	LeaseUntil    time.Time
 	NextAttemptAt time.Time
 	LastError     string
-	// Trace is the carrier WithTrace captured; see "Context".
+	// Trace is the carrier WithPropagator captured; see "Context".
 	Trace     map[string]string
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -138,7 +138,7 @@ type Store interface {
 	Skip(ctx context.Context, id string, index int) error
 	// Purge deletes done records last updated before before, and returns how
 	// many it deleted.
-	Purge(ctx context.Context, before time.Time) (int, error)
+	Purge(ctx context.Context, before time.Time) (int64, error)
 	// Counts returns the number of pending and failed records per handler and
 	// status, ordered by handler and status.
 	Counts(ctx context.Context) ([]Count, error)

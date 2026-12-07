@@ -25,7 +25,7 @@ type createUserRes struct {
 	UserID string `json:"user_id"`
 }
 
-func TestDoInTxSuccessReplayAndFingerprintMismatch(t *testing.T) {
+func TestDoWithinSuccessReplayAndFingerprintMismatch(t *testing.T) {
 	manager, err := transaction.NewManager(&transactiontest.Driver{})
 	if err != nil {
 		t.Fatal(err)
@@ -58,32 +58,32 @@ func TestDoInTxSuccessReplayAndFingerprintMismatch(t *testing.T) {
 	}
 
 	runs := 0
-	res1, replayed1, err := idempotency.DoInTx(context.Background(), guard, manager, "user.create", "req-1", fpA,
+	res1, replayed1, err := idempotency.DoWithin(context.Background(), guard, manager, "user.create", "req-1", fpA,
 		func(txCtx context.Context) (createUserRes, error) {
 			if _, txErr := manager.Current(txCtx); txErr != nil {
-				t.Errorf("expected live tx inside DoInTx: %v", txErr)
+				t.Errorf("expected live tx inside DoWithin: %v", txErr)
 			}
 			runs++
 			return createUserRes{UserID: "usr-1"}, nil
 		},
 	)
 	if err != nil || replayed1 || res1.UserID != "usr-1" || runs != 1 {
-		t.Fatalf("first DoInTx = (%+v, %v, %v) runs=%d", res1, replayed1, err, runs)
+		t.Fatalf("first DoWithin = (%+v, %v, %v) runs=%d", res1, replayed1, err, runs)
 	}
 
 	// Retry with same key and fingerprint replays cached response without re-running fn.
-	res2, replayed2, err := idempotency.DoInTx(context.Background(), guard, manager, "user.create", "req-1", fpA,
+	res2, replayed2, err := idempotency.DoWithin(context.Background(), guard, manager, "user.create", "req-1", fpA,
 		func(context.Context) (createUserRes, error) {
 			runs++
 			return createUserRes{UserID: "usr-2"}, nil
 		},
 	)
 	if err != nil || !replayed2 || res2.UserID != "usr-1" || runs != 1 {
-		t.Fatalf("replay DoInTx = (%+v, %v, %v) runs=%d", res2, replayed2, err, runs)
+		t.Fatalf("replay DoWithin = (%+v, %v, %v) runs=%d", res2, replayed2, err, runs)
 	}
 
 	// Reusing same key with different request fingerprint fails with ErrFingerprintMismatch.
-	_, _, err = idempotency.DoInTx(context.Background(), guard, manager, "user.create", "req-1", fpB,
+	_, _, err = idempotency.DoWithin(context.Background(), guard, manager, "user.create", "req-1", fpB,
 		func(context.Context) (createUserRes, error) {
 			runs++
 			return createUserRes{}, nil
@@ -104,14 +104,14 @@ func TestDoInTxSuccessReplayAndFingerprintMismatch(t *testing.T) {
 	}
 }
 
-func TestDoInTxReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.T) {
+func TestDoWithinReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.T) {
 	t.Run("known rollback error releases lease for immediate retry", func(t *testing.T) {
 		manager, _ := transaction.NewManager(&transactiontest.Driver{})
 		store := &idempotencytest.Store{Manager: manager}
 		guard, _ := idempotency.New(store)
 
 		boom := errors.New("validation failed")
-		_, _, err := idempotency.DoInTx(context.Background(), guard, manager, "order.create", "req-1", "fp-1",
+		_, _, err := idempotency.DoWithin(context.Background(), guard, manager, "order.create", "req-1", "fp-1",
 			func(context.Context) (createUserRes, error) {
 				return createUserRes{}, boom
 			},
@@ -124,7 +124,7 @@ func TestDoInTxReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.T)
 		}
 
 		// Immediate retry succeeds.
-		res, replayed, err := idempotency.DoInTx(context.Background(), guard, manager, "order.create", "req-1", "fp-1",
+		res, replayed, err := idempotency.DoWithin(context.Background(), guard, manager, "order.create", "req-1", "fp-1",
 			func(context.Context) (createUserRes, error) {
 				return createUserRes{UserID: "ok"}, nil
 			},
@@ -152,7 +152,7 @@ func TestDoInTxReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.T)
 			}),
 		)
 
-		_, _, err := idempotency.DoInTx(context.Background(), guard, manager, "order.create", "req-unknown", "fp-1",
+		_, _, err := idempotency.DoWithin(context.Background(), guard, manager, "order.create", "req-unknown", "fp-1",
 			func(context.Context) (createUserRes, error) {
 				return createUserRes{UserID: "u-1"}, nil
 			},
@@ -166,7 +166,7 @@ func TestDoInTxReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.T)
 		}
 
 		// Immediate retry sees ErrInProgress while lease holds.
-		_, _, err = idempotency.DoInTx(context.Background(), guard, manager, "order.create", "req-unknown", "fp-1",
+		_, _, err = idempotency.DoWithin(context.Background(), guard, manager, "order.create", "req-unknown", "fp-1",
 			func(context.Context) (createUserRes, error) {
 				return createUserRes{UserID: "u-2"}, nil
 			},
@@ -179,7 +179,7 @@ func TestDoInTxReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.T)
 		mu.Lock()
 		now = now.Add(time.Minute)
 		mu.Unlock()
-		res, replayed, err := idempotency.DoInTx(context.Background(), guard, manager, "order.create", "req-unknown", "fp-1",
+		res, replayed, err := idempotency.DoWithin(context.Background(), guard, manager, "order.create", "req-unknown", "fp-1",
 			func(context.Context) (createUserRes, error) {
 				return createUserRes{UserID: "u-2"}, nil
 			},
@@ -277,6 +277,10 @@ func TestGuardRunPurgesExpired(t *testing.T) {
 	if err := <-runDone; err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+	// Run after Shutdown returns nil cleanly.
+	if err := guard.Run(context.Background()); err != nil {
+		t.Fatalf("Run after Shutdown = %v, want nil", err)
+	}
 }
 
 func TestGuardValidationAndFingerprint(t *testing.T) {
@@ -294,10 +298,22 @@ func TestGuardValidationAndFingerprint(t *testing.T) {
 	if _, _, err := guard.Execute(context.Background(), "s", "k", "f", nil); !errors.Is(err, idempotency.ErrNilFunc) {
 		t.Fatalf("nil fn = %v", err)
 	}
-	if _, _, err := guard.ExecuteInTx(context.Background(), nil, "s", "k", "f", func(context.Context) ([]byte, error) { return nil, nil }); !errors.Is(err, idempotency.ErrNilTransactor) {
+	if _, _, err := guard.ExecuteWithin(context.Background(), nil, "s", "k", "f", func(context.Context) ([]byte, error) { return nil, nil }); !errors.Is(err, idempotency.ErrNilTransactor) {
 		t.Fatalf("nil tx = %v", err)
 	}
-	if idempotency.StatusInProgress.String() != "in_progress" || idempotency.StatusCompleted.String() != "completed" {
+	if _, _, err := idempotency.Do(context.Background(), nil, "s", "k", "f", func(context.Context) (string, error) { return "", nil }); !errors.Is(err, idempotency.ErrNilGuard) {
+		t.Fatalf("Do nil guard = %v, want ErrNilGuard", err)
+	}
+	if _, _, err := idempotency.DoWithin(context.Background(), nil, nil, "s", "k", "f", func(context.Context) (string, error) { return "", nil }); !errors.Is(err, idempotency.ErrNilGuard) {
+		t.Fatalf("DoWithin nil guard = %v, want ErrNilGuard", err)
+	}
+	if _, _, err := idempotency.Do[string](context.Background(), guard, "s", "k", "f", nil); !errors.Is(err, idempotency.ErrNilFunc) {
+		t.Fatalf("Do nil fn = %v, want ErrNilFunc", err)
+	}
+	if _, _, err := idempotency.DoWithin[string](context.Background(), guard, nil, "s", "k", "f", nil); !errors.Is(err, idempotency.ErrNilFunc) {
+		t.Fatalf("DoWithin nil fn = %v, want ErrNilFunc", err)
+	}
+	if idempotency.StatusInProgress.String() != "in_progress" || idempotency.StatusCompleted.String() != "completed" || idempotency.Status(99).String() != "unknown" {
 		t.Fatal("unexpected status string")
 	}
 
@@ -311,5 +327,138 @@ func TestGuardValidationAndFingerprint(t *testing.T) {
 	}
 	if fp1 == "" || fp1 != fp2 {
 		t.Fatalf("deterministic map fingerprints differ: %q vs %q", fp1, fp2)
+	}
+	if _, err := idempotency.Fingerprint(make(chan int)); err == nil {
+		t.Fatal("expected error marshaling unsupported channel type")
+	}
+}
+
+func TestGuardPastClockDoesNotPrematurelyCancelWorkCtx(t *testing.T) {
+	manager, _ := transaction.NewManager(&transactiontest.Driver{})
+	store := &idempotencytest.Store{Manager: manager}
+	// Deterministic past clock (year 2020) must NOT cause workCtx to expire immediately!
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard, _ := idempotency.New(store,
+		idempotency.WithLease(5*time.Second),
+		idempotency.WithTTL(time.Second), // TTL < lease tests acquireExpiresAt clamping
+		idempotency.WithClock(func() time.Time { return past }),
+	)
+
+	_, _, err := guard.Execute(context.Background(), "s", "past-exec", "fp", func(ctx context.Context) ([]byte, error) {
+		if ctx.Err() != nil {
+			t.Fatalf("Execute workCtx prematurely canceled under past clock: %v", ctx.Err())
+		}
+		return []byte("ok"), nil
+	})
+	if err != nil {
+		t.Fatalf("Execute under past clock: %v", err)
+	}
+
+	_, _, err = guard.ExecuteWithin(context.Background(), manager, "s", "past-within", "fp", func(ctx context.Context) ([]byte, error) {
+		if ctx.Err() != nil {
+			t.Fatalf("ExecuteWithin workCtx prematurely canceled under past clock: %v", ctx.Err())
+		}
+		return []byte("ok"), nil
+	})
+	if err != nil {
+		t.Fatalf("ExecuteWithin under past clock: %v", err)
+	}
+}
+
+func TestGuardPanicSemanticsExecuteVsExecuteWithin(t *testing.T) {
+	manager, _ := transaction.NewManager(&transactiontest.Driver{})
+	store := &idempotencytest.Store{Manager: manager}
+
+	var outcomes []observe.Outcome
+	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(res observe.Result) {
+			outcomes = append(outcomes, res.Outcome)
+		}
+	})
+	guard, _ := idempotency.New(store, idempotency.WithObserver(obs))
+
+	// 1. Non-transactional Execute panic: records OutcomePanic, does NOT release lease.
+	var rec1 any
+	func() {
+		defer func() { rec1 = recover() }()
+		_, _, _ = guard.Execute(context.Background(), "pay", "panic-non-tx", "fp", func(context.Context) ([]byte, error) {
+			panic("external-boom")
+		})
+	}()
+	if rec1 != "external-boom" {
+		t.Fatalf("Execute panic = %v, want external-boom", rec1)
+	}
+	if store.Count() != 1 {
+		t.Fatalf("non-tx panic released lease! count = %d, want 1", store.Count())
+	}
+
+	// 2. Transactional ExecuteWithin panic: rolls back tx, releases lease, records OutcomePanic.
+	var rec2 any
+	func() {
+		defer func() { rec2 = recover() }()
+		_, _, _ = guard.ExecuteWithin(context.Background(), manager, "order", "panic-tx", "fp", func(context.Context) ([]byte, error) {
+			panic("tx-boom")
+		})
+	}()
+	if rec2 != "tx-boom" {
+		t.Fatalf("ExecuteWithin panic = %v, want tx-boom", rec2)
+	}
+	// Only the non-tx record remains; the tx record was released.
+	if store.Count() != 1 {
+		t.Fatalf("tx panic did not release lease! count = %d, want 1", store.Count())
+	}
+
+	if len(outcomes) != 2 || outcomes[0] != observe.OutcomePanic || outcomes[1] != observe.OutcomePanic {
+		t.Fatalf("outcomes = %v, want [panic panic]", outcomes)
+	}
+}
+
+type stubStore struct {
+	idempotency.Store
+	acquireOutcome idempotency.AcquireOutcome
+	completeErr    error
+}
+
+func (s stubStore) Acquire(context.Context, idempotency.AcquireRequest) (idempotency.AcquireResult, error) {
+	if s.acquireOutcome != 0 {
+		return idempotency.AcquireResult{Outcome: s.acquireOutcome}, nil
+	}
+	return idempotency.AcquireResult{Outcome: idempotency.AcquireNew}, nil
+}
+
+func (s stubStore) Complete(context.Context, idempotency.Lease, []byte, time.Time) error {
+	return s.completeErr
+}
+
+func (s stubStore) Release(context.Context, idempotency.Lease) error { return nil }
+func (s stubStore) Purge(context.Context, time.Time) (int64, error)  { return 0, nil }
+
+func TestGuardUnknownOutcomeAndCompleteLeaseLost(t *testing.T) {
+	manager, _ := transaction.NewManager(&transactiontest.Driver{})
+
+	badGuard, _ := idempotency.New(stubStore{acquireOutcome: idempotency.AcquireOutcome(99)})
+	if _, _, err := badGuard.Execute(context.Background(), "s", "k", "f", func(context.Context) ([]byte, error) {
+		return nil, nil
+	}); !errors.Is(err, idempotency.ErrInvalidOutcome) {
+		t.Fatalf("Execute unknown outcome = %v, want ErrInvalidOutcome", err)
+	}
+	if _, _, err := badGuard.ExecuteWithin(context.Background(), manager, "s", "k", "f", func(context.Context) ([]byte, error) {
+		return nil, nil
+	}); !errors.Is(err, idempotency.ErrInvalidOutcome) {
+		t.Fatalf("ExecuteWithin unknown outcome = %v, want ErrInvalidOutcome", err)
+	}
+
+	var gotOutcome observe.Outcome
+	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(res observe.Result) { gotOutcome = res.Outcome }
+	})
+	lostGuard, _ := idempotency.New(stubStore{completeErr: idempotency.ErrLeaseLost}, idempotency.WithObserver(obs))
+	if _, _, err := lostGuard.Execute(context.Background(), "s", "k", "f", func(context.Context) ([]byte, error) {
+		return []byte("v"), nil
+	}); !errors.Is(err, idempotency.ErrLeaseLost) {
+		t.Fatalf("Execute Complete ErrLeaseLost = %v", err)
+	}
+	if gotOutcome != observe.OutcomeLeaseLost {
+		t.Fatalf("outcome = %v, want OutcomeLeaseLost", gotOutcome)
 	}
 }

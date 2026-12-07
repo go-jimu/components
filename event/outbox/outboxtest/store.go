@@ -216,10 +216,10 @@ func (s *Store) Failed(_ context.Context, limit int) ([]outbox.Record, error) {
 }
 
 // Purge implements outbox.Store.
-func (s *Store) Purge(_ context.Context, before time.Time) (int, error) {
+func (s *Store) Purge(_ context.Context, before time.Time) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
+	var n int64
 	for id, st := range s.records {
 		r := st.record
 		if r.Status == outbox.StatusDone && r.UpdatedAt.Before(before) {

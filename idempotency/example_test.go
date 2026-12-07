@@ -10,7 +10,7 @@ import (
 	"github.com/go-jimu/components/transaction/transactiontest"
 )
 
-func ExampleDoInTx() {
+func ExampleDoWithin() {
 	manager, _ := transaction.NewManager(&transactiontest.Driver{})
 	store := &idempotencytest.Store{Manager: manager}
 	guard, _ := idempotency.New(store)
@@ -18,7 +18,7 @@ func ExampleDoInTx() {
 	fp, _ := idempotency.Fingerprint(struct{ Email string }{"ada@example.com"})
 	executions := 0
 	for range 2 {
-		res, replayed, _ := idempotency.DoInTx(context.Background(), guard, manager, "user.create", "key-1", fp,
+		res, replayed, _ := idempotency.DoWithin(context.Background(), guard, manager, "user.create", "key-1", fp,
 			func(context.Context) (string, error) {
 				executions++
 				return "user-1", nil

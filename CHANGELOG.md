@@ -45,11 +45,15 @@
   (go-jimu/components#100):
   - `message/inbox` (+ `inboxtest` in-memory store and `TestStore` conformance
     suite) for atomic `(consumer, message_id)` deduplication inside local
-    transactions and `message.Middleware`.
+    transactions (`Within`, `JoinTx`, `Middleware`).
   - `idempotency` (+ `idempotencytest` in-memory store and `TestStore`
     conformance suite) for lease-fenced `in_progress` → `completed` response
     snapshots, SHA-256 request fingerprints, and `transaction.ErrOutcomeUnknown`
-    recovery (`Execute`, `ExecuteInTx`, `Do[Res]`, `DoInTx[Res]`).
+    recovery (`Execute`, `ExecuteWithin`, `Do[Res]`, `DoWithin[Res]`).
+- Changed: `event/outbox.Store.Purge` now returns `(int64, error)` matching
+  `inbox.Store.Purge` and `idempotency.Store.Purge`; `Outbox.Shutdown` no
+  longer implicitly shuts down a dispatcher passed via `WithBestEffort` (the
+  caller owns its lifecycle).
 - Docs: refreshed `README.md`, `AGENTS.md`, `task/README.md`, and package
   `doc.go` contracts to reflect the unified v1.0 layout and conventions.
 

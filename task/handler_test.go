@@ -180,3 +180,149 @@ func TestTaskTracePropagationAndObservingMiddleware(t *testing.T) {
 		}
 	}
 }
+
+type alternatePayload struct {
+	Code string `json:"code"`
+}
+
+func TestTaskCodecValidationAndNoSilentJSONFallback(t *testing.T) {
+	def := task.Definition{Kind: "email.welcome.v1", Queue: "mailers"}
+
+	if _, err := task.NewHandler("k", func(context.Context, task.Task, *welcomeEmail) error { return nil }, task.WithCodec("unknown")); !errors.Is(err, task.ErrUnknownPayloadCodec) {
+		t.Fatalf("unknown WithCodec = %v, want ErrUnknownPayloadCodec", err)
+	}
+	if _, err := task.NewHandler("k", func(context.Context, task.Task, *welcomeEmail) error { return nil }, task.WithCodec("   ")); !errors.Is(err, task.ErrEmptyPayloadCodec) {
+		t.Fatalf("empty WithCodec = %v, want ErrEmptyPayloadCodec", err)
+	}
+
+	rawTask, err := task.New(def, []byte(`{"user_id":"u-9"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawTask.Definition() != def {
+		t.Fatalf("Definition() = %+v, want %+v", rawTask.Definition(), def)
+	}
+
+	// Without WithCodec and without WithPayloadCodec on the task, Handle must
+	// fail explicitly instead of silently guessing JSON.
+	hNoCodec, err := task.NewHandler(def.Kind, func(context.Context, task.Task, *welcomeEmail) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hNoCodec.Handle(context.Background(), rawTask); !errors.Is(err, task.ErrEmptyPayloadCodec) {
+		t.Fatalf("Handle without codec = %v, want ErrEmptyPayloadCodec", err)
+	}
+
+	// Explicit WithCodec overrides missing task PayloadCodec.
+	var gotID string
+	hJSON, err := task.NewHandler(def.Kind, func(_ context.Context, _ task.Task, p *welcomeEmail) error {
+		gotID = p.UserID
+		return nil
+	}, task.WithCodec(task.JSONCodec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hJSON.Handle(context.Background(), rawTask); err != nil {
+		t.Fatalf("Handle with explicit codec: %v", err)
+	}
+	if gotID != "u-9" {
+		t.Fatalf("gotID = %q, want u-9", gotID)
+	}
+
+	// Typed-nil target must be rejected as ErrNilDecodeTarget.
+	var typedNil *welcomeEmail
+	if err := task.DecodeJSON(rawTask, typedNil); !errors.Is(err, task.ErrNilDecodeTarget) {
+		t.Fatalf("DecodeJSON typed-nil = %v, want ErrNilDecodeTarget", err)
+	}
+
+	// DecodeProto smoke check.
+	protoTask, err := task.NewProto(def, &testdata.TestModel{Id: 7, Name: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded testdata.TestModel
+	if err := task.DecodeProto(protoTask, &decoded); err != nil {
+		t.Fatalf("DecodeProto: %v", err)
+	}
+	if decoded.GetName() != "p" {
+		t.Fatalf("DecodeProto name = %q, want p", decoded.GetName())
+	}
+}
+
+func TestTaskBindAtomicityAndDuplicateKind(t *testing.T) {
+	reg := task.NewSchemaRegistry()
+	router := task.NewRouter()
+	def := task.Definition{Kind: "email.welcome.v1", Queue: "mailers"}
+
+	// Pre-register schema, then Bind the exact same kind & Go type (idempotent).
+	if err := task.RegisterSchema[welcomeEmail](reg, def); err != nil {
+		t.Fatalf("RegisterSchema: %v", err)
+	}
+	if err := task.Bind(reg, router, def, func(context.Context, task.Task, *welcomeEmail) error { return nil }); err != nil {
+		t.Fatalf("Bind idempotent: %v", err)
+	}
+
+	// Binding a different Go type under the same Kind must return ErrDuplicateKind
+	// without overwriting the existing schema.
+	if err := task.Bind(reg, router, def, func(context.Context, task.Task, *alternatePayload) error { return nil }); !errors.Is(err, task.ErrDuplicateKind) {
+		t.Fatalf("conflicting Bind = %v, want ErrDuplicateKind", err)
+	}
+	resolved, err := reg.Resolve(def.Kind)
+	if err != nil {
+		t.Fatalf("Resolve after conflict: %v", err)
+	}
+	if _, ok := resolved.(*welcomeEmail); !ok {
+		t.Fatalf("Resolve type = %T, want *welcomeEmail", resolved)
+	}
+
+	// If registrar rejects registration, Bind must roll back any newly inserted schema.
+	rawDef := task.Definition{Kind: "raw.only.v1"}
+	if err := router.Register(task.NewRawHandler(rawDef.Kind, func(context.Context, task.Task) error { return nil })); err != nil {
+		t.Fatalf("Register raw: %v", err)
+	}
+	if err := task.Bind(reg, router, rawDef, func(context.Context, task.Task, *alternatePayload) error { return nil }); !errors.Is(err, task.ErrDuplicateHandler) {
+		t.Fatalf("Bind over raw handler = %v, want ErrDuplicateHandler", err)
+	}
+	if _, err := reg.Resolve(rawDef.Kind); !errors.Is(err, task.ErrUnknownKind) {
+		t.Fatalf("Resolve rolled-back kind = %v, want ErrUnknownKind", err)
+	}
+	if _, err := reg.DefinitionOf(alternatePayload{}); !errors.Is(err, task.ErrUnknownPayloadType) {
+		t.Fatalf("DefinitionOf rolled-back type = %v, want ErrUnknownPayloadType", err)
+	}
+}
+
+func TestTaskObservingClosesSpanOnUnrecoveredPanicAndNopPropagating(t *testing.T) {
+	var gotRes observe.Result
+	var ended bool
+	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(res observe.Result) {
+			ended = true
+			gotRes = res
+		}
+	})
+
+	h := task.ChainFunc(func(context.Context, task.Task) error {
+		panic("unrecovered-task-panic")
+	}, task.Propagating(nil), task.Propagating(observe.NopPropagator()), task.Observing(obs))
+
+	tsk, _ := task.New(task.Definition{Kind: "panic.v1"}, nil)
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = h(context.Background(), tsk)
+	}()
+
+	if recovered != "unrecovered-task-panic" {
+		t.Fatalf("recovered = %v, want unrecovered-task-panic", recovered)
+	}
+	if !ended || gotRes.Outcome != observe.OutcomePanic || !gotRes.Final {
+		t.Fatalf("ended=%v res=%+v, want ended=true OutcomePanic Final=true", ended, gotRes)
+	}
+
+	if err := task.Propagating(observe.NopPropagator())(nil)(context.Background(), tsk); !errors.Is(err, task.ErrNilHandler) {
+		t.Fatalf("nop Propagating nil next = %v, want ErrNilHandler", err)
+	}
+	if err := task.Observing(obs)(nil)(context.Background(), tsk); !errors.Is(err, task.ErrNilHandler) {
+		t.Fatalf("Observing nil next = %v, want ErrNilHandler", err)
+	}
+}

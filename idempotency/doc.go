@@ -12,10 +12,10 @@
 // # Usage
 //
 // Guard orchestrates an idempotency Store. For a transactional write use case,
-// wrap the use case with DoInTx (or ExecuteInTx for raw bytes):
+// wrap the use case with DoWithin (or ExecuteWithin for raw bytes):
 //
 //	fp, _ := idempotency.Fingerprint(cmd)
-//	res, replayed, err := idempotency.DoInTx(ctx, guard, transactor, "user.create", key, fp,
+//	res, replayed, err := idempotency.DoWithin(ctx, guard, transactor, "user.create", key, fp,
 //		func(txCtx context.Context) (CreateUserResult, error) {
 //			// Aggregate writes and event/outbox dispatches join txCtx.
 //			return createUser(txCtx, cmd)
@@ -23,7 +23,10 @@
 //	)
 //
 // For non-transactional writes (such as calling an external payment API), use
-// Do or Execute instead.
+// Do or Execute instead. Do and DoWithin encode Res as JSON for the replay
+// snapshot; for protobuf or custom binary payloads, use ExecuteWithin or
+// Execute directly and compute deterministic fingerprints with FingerprintBytes
+// (for example with proto.MarshalOptions{Deterministic: true}).
 //
 // # State machine
 //
@@ -40,13 +43,13 @@
 //
 // # Transactions and ErrOutcomeUnknown
 //
-// DoInTx acquires the in-progress lease outside the write transaction, then
+// DoWithin acquires the in-progress lease outside the write transaction, then
 // calls Store.Complete inside the same transaction.Within as the business
 // writes so business state and completion commit atomically.
 //
 // When Within fails with a known rollback error (such as validation failure or
-// transaction.ErrConflict), Guard releases the in-progress record so the
-// caller can retry immediately. When Within returns
+// transaction.ErrConflict) or panics before commit begins, Guard releases the
+// in-progress record so the caller can retry immediately. When Within returns
 // transaction.ErrOutcomeUnknown, Guard does NOT release the record: if the
 // commit actually succeeded on the database, the next retry immediately
 // replays the committed response; if it rolled back, the next retry reclaims
@@ -54,10 +57,10 @@
 //
 // # Fingerprints
 //
-// Fingerprint computes a canonical SHA-256 hex digest of a request value.
-// Reusing an active or completed key with a different fingerprint returns
-// ErrFingerprintMismatch to prevent accidental client key reuse across
-// different requests.
+// Fingerprint computes a canonical SHA-256 hex digest of a request value via
+// encoding/json (which sorts map keys deterministically). Reusing an active or
+// completed key with a different fingerprint returns ErrFingerprintMismatch to
+// prevent accidental client key reuse across different requests.
 //
 // # Retention
 //
@@ -71,16 +74,21 @@
 //
 //  1. Acquire atomically inserts a new StatusInProgress record (or reclaims an
 //     expired record or expired in-progress lease), checking Fingerprint before
-//     returning AcquireCompleted or AcquireInProgress (returning
-//     ErrFingerprintMismatch on mismatch).
+//     returning AcquireCompleted, AcquireInProgress, or taking over an expired
+//     in-progress lease (returning ErrFingerprintMismatch on mismatch). Acquire
+//     must NOT treat an active unexpired lease (StatusInProgress with
+//     LeaseUntil > Now) as expired even if ExpiresAt <= Now.
 //  2. Complete transitions StatusInProgress to StatusCompleted fenced by
 //     Lease(Owner, Attempt), returning ErrLeaseLost otherwise. When ctx
 //     carries an active transaction of the Store's database, Complete writes
-//     in that transaction; in another database's transaction it returns
+//     in that transaction and holds the row lock until commit or rollback so a
+//     concurrent Acquire cannot steal an expiring lease while commit is in
+//     flight; in another database's transaction it returns
 //     transaction.ErrForeignTransaction.
 //  3. Release deletes a StatusInProgress record fenced by Lease, returning
 //     ErrLeaseLost if already completed or taken over.
-//  4. Purge deletes records whose ExpiresAt < before.
+//  4. Purge deletes records whose ExpiresAt < before while preserving active
+//     unexpired leases (StatusInProgress with LeaseUntil >= before).
 //
 // The adapter is done when idempotencytest.TestStore passes against it on a
 // real database.

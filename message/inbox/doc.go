@@ -11,29 +11,29 @@
 // # Usage
 //
 // One Inbox serves one database: its Store keeps processed (consumer,
-// message_id) keys in that database, and Do runs inside Within of that
-// database's transaction.Transactor:
+// message_id) keys in that database, and Within runs inside a transaction of
+// that database's transaction.Transactor:
 //
-//	err := ib.Do(ctx, "notification.welcome", msg.ID(), func(txCtx context.Context) error {
+//	err := ib.Within(ctx, "notification.welcome", msg.ID(), func(txCtx context.Context) error {
 //		// Repositories and event/outbox dispatches join txCtx.
 //		return repo.Save(txCtx, state)
 //	})
 //
-// When (consumer, messageID) is already recorded, Do returns nil without
+// When (consumer, messageID) is already recorded, Within returns nil without
 // running fn. When fn returns an error, the transaction rolls back both the
 // business writes and the inbox record, so a redelivery retries cleanly.
 //
 // When the caller already opened a transaction (for example inside an
-// application use case), call DoInTx instead of Do to avoid nested
+// application use case), call JoinTx instead of Within to avoid nested
 // transactions (transaction.ErrNested).
 //
 // # Middleware
 //
 // Inbox.Middleware wraps a message.HandleFunc so every delivered message runs
-// inside Inbox.Do(ctx, consumer, msg.ID(), ...). Use Middleware only when the
-// wrapped handler does not open its own transaction.Within (use repositories
-// directly or transaction.WithinOrJoin); otherwise call DoInTx inside the use
-// case's Within.
+// inside Inbox.Within(ctx, consumer, msg.ID(), ...). Use Middleware only when
+// the wrapped handler does not open its own transaction.Within (use
+// repositories directly or transaction.WithinOrJoin); otherwise call JoinTx
+// inside the use case's Within.
 //
 // # Retention
 //
@@ -59,7 +59,13 @@
 //     transaction it returns transaction.ErrNoTransaction, and in another
 //     database's transaction it returns transaction.ErrForeignTransaction.
 //  2. Record enforces uniqueness on (consumer, message_id) atomically and
-//     returns ErrDuplicate when the key already exists. Any other storage
+//     returns ErrDuplicate when the key already exists, leaving the active
+//     transaction usable and committable (for example via INSERT ... ON
+//     CONFLICT DO NOTHING in PostgreSQL or INSERT IGNORE in MySQL and checking
+//     affected rows, rather than catching a unique-violation error that aborts
+//     the transaction). Concurrent transactions recording the same (consumer,
+//     message_id) must serialize so at most one commits while the other
+//     receives ErrDuplicate or transaction.ErrConflict. Any other storage
 //     failure is returned directly and must NOT wrap ErrDuplicate.
 //  3. Purge deletes records with processed_at < before and returns the deleted
 //     row count.

@@ -192,8 +192,8 @@
 // rejects further dispatches with event.ErrDispatcherClosed, cancels polling
 // immediately, releases handed-over records not yet started, and waits for
 // running records. If ctx ends first, Shutdown cancels the running handler
-// contexts and returns ctx.Err(). Shutdown then shuts down the WithBestEffort
-// dispatcher.
+// contexts and returns ctx.Err(). The WithBestEffort dispatcher owns its own
+// lifecycle (start it before Outbox so LIFO shuts Outbox down first).
 //
 // # Writing a store
 //

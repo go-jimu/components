@@ -27,15 +27,24 @@ type stagedBatch struct {
 	records map[recordKey]time.Time
 }
 
-// Store is an in-memory inbox.Store. Record writes join the transaction in ctx
-// and apply once that transaction commits. Set Manager to scope the Store to
-// one database so another Manager's transaction returns
+type heldEntry struct {
+	ctx   context.Context
+	batch *stagedBatch
+}
+
+type liveKey struct{}
+
+// Store is an in-memory inbox.Store. Record writes join the transaction in ctx,
+// hold the key against concurrent transactions (like a database row lock), and
+// apply once that transaction commits. Set Manager to scope the Store to one
+// database so another Manager's transaction returns
 // transaction.ErrForeignTransaction. Its methods are safe for concurrent use.
 type Store struct {
 	Manager *transaction.Manager
 
 	mu      sync.Mutex
 	records map[recordKey]time.Time
+	held    map[recordKey]heldEntry
 }
 
 var _ inbox.Store = (*Store)(nil)
@@ -62,28 +71,58 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 
 	key := recordKey{consumer: consumer, messageID: messageID}
 
-	s.mu.Lock()
-	_, committed := s.records[key]
-	s.mu.Unlock()
-	if committed {
-		return inbox.ErrDuplicate
-	}
-
 	batch.mu.Lock()
 	defer batch.mu.Unlock()
+
 	if _, exists := batch.records[key]; exists {
 		return inbox.ErrDuplicate
 	}
+
+	s.mu.Lock()
+	if _, committed := s.records[key]; committed {
+		s.mu.Unlock()
+		return inbox.ErrDuplicate
+	}
+	if holder, held := s.heldLocked(key); held {
+		s.mu.Unlock()
+		if holder.batch == batch {
+			return inbox.ErrDuplicate
+		}
+		return transaction.ErrConflict
+	}
+	if s.held == nil {
+		s.held = make(map[recordKey]heldEntry)
+	}
+	s.held[key] = heldEntry{ctx: ctx, batch: batch}
+	s.mu.Unlock()
+
 	if !batch.hooked {
 		if err := transaction.BeforeCommit(ctx, func(txCtx context.Context) error {
 			return s.commitBatch(txCtx, batch)
 		}); err != nil {
+			s.mu.Lock()
+			if cur, ok := s.held[key]; ok && cur.batch == batch {
+				delete(s.held, key)
+			}
+			s.mu.Unlock()
 			return err
 		}
 		batch.hooked = true
 	}
 	batch.records[key] = processedAt
 	return nil
+}
+
+func (s *Store) heldLocked(k recordKey) (heldEntry, bool) {
+	entry, found := s.held[k]
+	if !found {
+		return heldEntry{}, false
+	}
+	if _, err := transaction.Value(entry.ctx, liveKey{}, func() bool { return true }); err != nil {
+		delete(s.held, k)
+		return heldEntry{}, false
+	}
+	return entry, true
 }
 
 func (s *Store) commitBatch(ctx context.Context, batch *stagedBatch) error {
@@ -97,6 +136,11 @@ func (s *Store) commitBatch(ctx context.Context, batch *stagedBatch) error {
 	s.mu.Lock()
 	for k := range snapshot {
 		if _, exists := s.records[k]; exists {
+			for heldKey := range snapshot {
+				if cur, ok := s.held[heldKey]; ok && cur.batch == batch {
+					delete(s.held, heldKey)
+				}
+			}
 			s.mu.Unlock()
 			return inbox.ErrDuplicate
 		}
@@ -111,6 +155,9 @@ func (s *Store) commitBatch(ctx context.Context, batch *stagedBatch) error {
 		}
 		for k, v := range snapshot {
 			s.records[k] = v
+			if cur, ok := s.held[k]; ok && cur.batch == batch {
+				delete(s.held, k)
+			}
 		}
 	})
 }

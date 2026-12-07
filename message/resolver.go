@@ -76,33 +76,47 @@ func (r *PayloadRegistry) Register(kind Kind, factory func() proto.Message) erro
 
 // registerTyped binds kind to typ and factory idempotently: re-registering the
 // exact same Go type succeeds, while a conflicting Go type returns
-// ErrDuplicateKind.
-func (r *PayloadRegistry) registerTyped(kind Kind, typ reflect.Type, factory func() proto.Message) error {
+// ErrDuplicateKind. The returned rollback function removes a newly inserted
+// entry if a downstream Subscribe fails.
+func (r *PayloadRegistry) registerTyped(kind Kind, typ reflect.Type, factory func() proto.Message) (func(), error) {
 	if kind == "" {
-		return ErrEmptyKind
+		return nil, ErrEmptyKind
 	}
 	if factory == nil {
-		return ErrNilPayloadFactory
+		return nil, ErrNilPayloadFactory
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if existing, ok := r.factories[kind]; ok {
-		existingType := existing.typ
-		if existingType == nil && existing.factory != nil {
-			if sample := existing.factory(); !isNilPayload(sample) {
+	prev, existed := r.factories[kind]
+	if existed {
+		existingType := prev.typ
+		if existingType == nil && prev.factory != nil {
+			if sample := prev.factory(); !isNilPayload(sample) {
 				existingType = reflect.TypeOf(sample)
 			}
 		}
 		if existingType != nil && existingType != typ {
-			return fmt.Errorf("%w: %s already bound to %s, cannot bind %s", ErrDuplicateKind, kind, existingType, typ)
+			return nil, fmt.Errorf("%w: %s already bound to %s, cannot bind %s", ErrDuplicateKind, kind, existingType, typ)
 		}
 		if existingType == typ {
-			return nil
+			return func() {}, nil
 		}
 	}
 	r.factories[kind] = payloadEntry{factory: factory, typ: typ}
-	return nil
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		cur, ok := r.factories[kind]
+		if !ok || cur.typ != typ {
+			return
+		}
+		if existed {
+			r.factories[kind] = prev
+			return
+		}
+		delete(r.factories, kind)
+	}, nil
 }
 
 // Resolve returns a fresh protobuf target for kind. It returns ErrUnknownKind

@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-func TestInboxDoAndMiddleware(t *testing.T) {
+func TestInboxWithinAndMiddleware(t *testing.T) {
 	manager, err := transaction.NewManager(&transactiontest.Driver{})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +105,7 @@ func TestInboxDoAndMiddleware(t *testing.T) {
 	}
 }
 
-func TestInboxDoInTx(t *testing.T) {
+func TestInboxJoinTx(t *testing.T) {
 	manager, err := transaction.NewManager(&transactiontest.Driver{})
 	if err != nil {
 		t.Fatal(err)
@@ -116,22 +116,27 @@ func TestInboxDoInTx(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Calling Do without transactor fails explicitly.
-	if err := ib.Do(context.Background(), "c", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrNilTransactor) {
-		t.Fatalf("Do without tx = %v, want ErrNilTransactor", err)
+	// Calling Within without transactor fails explicitly.
+	if err := ib.Within(context.Background(), "c", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrNilTransactor) {
+		t.Fatalf("Within without tx = %v, want ErrNilTransactor", err)
 	}
 
-	// Calling DoInTx inside caller's Within works and deduplicates on redelivery.
+	// Calling JoinTx outside a transaction fails with ErrNoTransaction.
+	if err := ib.JoinTx(context.Background(), "c", "m1", func(context.Context) error { return nil }); !errors.Is(err, transaction.ErrNoTransaction) {
+		t.Fatalf("JoinTx outside tx = %v, want ErrNoTransaction", err)
+	}
+
+	// Calling JoinTx inside caller's Within works and deduplicates on redelivery.
 	var count int
 	for range 2 {
 		err := manager.Within(context.Background(), func(txCtx context.Context) error {
-			return ib.DoInTx(txCtx, "consumer-a", "msg-1", func(context.Context) error {
+			return ib.JoinTx(txCtx, "consumer-a", "msg-1", func(context.Context) error {
 				count++
 				return nil
 			})
 		})
 		if err != nil {
-			t.Fatalf("Within/DoInTx: %v", err)
+			t.Fatalf("Within/JoinTx: %v", err)
 		}
 	}
 	if count != 1 {
@@ -139,21 +144,86 @@ func TestInboxDoInTx(t *testing.T) {
 	}
 }
 
-func TestInboxValidation(t *testing.T) {
+func TestInboxValidationAndPanicObservation(t *testing.T) {
 	if _, err := inbox.New(nil, nil); !errors.Is(err, inbox.ErrNilStore) {
 		t.Fatalf("New nil store = %v, want ErrNilStore", err)
 	}
 	manager, _ := transaction.NewManager(&transactiontest.Driver{})
-	ib, _ := inbox.New(&inboxtest.Store{Manager: manager}, manager)
 
-	if err := ib.Do(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
+	var outcomes []observe.Outcome
+	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(res observe.Result) {
+			outcomes = append(outcomes, res.Outcome)
+		}
+	})
+	ib, _ := inbox.New(&inboxtest.Store{Manager: manager}, manager, inbox.WithObserver(obs))
+
+	if err := ib.Within(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
 		t.Fatalf("empty consumer = %v, want ErrEmptyConsumer", err)
 	}
-	if err := ib.Do(context.Background(), "c", "", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyMessageID) {
+	if err := ib.Within(context.Background(), "c", "", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyMessageID) {
 		t.Fatalf("empty messageID = %v, want ErrEmptyMessageID", err)
 	}
-	if err := ib.Do(context.Background(), "c", "m1", nil); !errors.Is(err, inbox.ErrNilFunc) {
+	if err := ib.Within(context.Background(), "c", "m1", nil); !errors.Is(err, inbox.ErrNilFunc) {
 		t.Fatalf("nil fn = %v, want ErrNilFunc", err)
+	}
+	if err := ib.JoinTx(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
+		t.Fatalf("JoinTx empty consumer = %v", err)
+	}
+	if err := ib.Middleware("c")(nil)(context.Background(), message.Message{}); !errors.Is(err, message.ErrNilHandler) {
+		t.Fatalf("Middleware nil next = %v, want ErrNilHandler", err)
+	}
+
+	// Permanent and conflict outcomes classify accurately.
+	if err := ib.Within(context.Background(), "c", "perm-1", func(context.Context) error {
+		return message.ErrPermanent
+	}); !errors.Is(err, message.ErrPermanent) {
+		t.Fatalf("permanent err = %v", err)
+	}
+	if err := ib.Within(context.Background(), "c", "conflict-1", func(context.Context) error {
+		return transaction.ErrConflict
+	}); !errors.Is(err, transaction.ErrConflict) {
+		t.Fatalf("conflict err = %v", err)
+	}
+
+	// Panics inside Within and JoinTx close observation with OutcomePanic and re-panic.
+	var rec1 any
+	func() {
+		defer func() { rec1 = recover() }()
+		_ = ib.Within(context.Background(), "c", "panic-1", func(context.Context) error {
+			panic("within-boom")
+		})
+	}()
+	if rec1 != "within-boom" {
+		t.Fatalf("Within recovered = %v, want within-boom", rec1)
+	}
+
+	var rec2 any
+	func() {
+		defer func() { rec2 = recover() }()
+		_ = manager.Within(context.Background(), func(txCtx context.Context) error {
+			return ib.JoinTx(txCtx, "c", "panic-2", func(context.Context) error {
+				panic("jointx-boom")
+			})
+		})
+	}()
+	if rec2 != "jointx-boom" {
+		t.Fatalf("JoinTx recovered = %v, want jointx-boom", rec2)
+	}
+
+	want := []observe.Outcome{
+		observe.OutcomePermanent,
+		observe.OutcomeConflict,
+		observe.OutcomePanic,
+		observe.OutcomePanic,
+	}
+	if len(outcomes) != len(want) {
+		t.Fatalf("outcomes = %v, want %v", outcomes, want)
+	}
+	for i := range want {
+		if outcomes[i] != want[i] {
+			t.Fatalf("outcomes[%d] = %v, want %v", i, outcomes[i], want[i])
+		}
 	}
 }
 
@@ -182,7 +252,7 @@ func TestInboxRunPurgesAndShutsDown(t *testing.T) {
 	}
 
 	// Insert an old record.
-	if err := ib.Do(context.Background(), "c", "old-msg", func(context.Context) error { return nil }); err != nil {
+	if err := ib.Within(context.Background(), "c", "old-msg", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if store.Count() != 1 {
@@ -210,5 +280,9 @@ func TestInboxRunPurgesAndShutsDown(t *testing.T) {
 	}
 	if err := <-runDone; err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	// Calling Run after Shutdown is a clean no-op.
+	if err := ib.Run(context.Background()); err != nil {
+		t.Fatalf("Run after Shutdown = %v, want nil", err)
 	}
 }

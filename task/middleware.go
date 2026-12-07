@@ -107,13 +107,15 @@ func Logging(logger *slog.Logger) Middleware {
 
 // Observing wraps HandleFunc with observe.Observer instrumentation for tracing
 // and metrics. Place it outside Recover so recovered panics are reported as
-// observe.OutcomePanic. A nil observer defaults to observe.NopObserver().
+// observe.OutcomePanic; unrecovered panics also close the observation with
+// observe.OutcomePanic before continuing to unwind. A nil observer defaults to
+// observe.NopObserver().
 func Observing(observer observe.Observer) Middleware {
 	if observer == nil {
 		observer = observe.NopObserver()
 	}
 	return func(next HandleFunc) HandleFunc {
-		return func(ctx context.Context, t Task) error {
+		return func(ctx context.Context, t Task) (err error) {
 			startedAt := time.Now()
 			info, _ := ExecutionInfoFromContext(ctx)
 			taskID := t.ID()
@@ -128,7 +130,7 @@ func Observing(observer observe.Observer) Middleware {
 			if rc, ok := info.RetryCount(); ok {
 				attempt = rc + 1
 			}
-			obsCtx, end := observer.Start(ctx, observe.Operation{
+			obsCtx, end := observe.Start(ctx, observer, observe.Operation{
 				Component: "task",
 				Action:    "handle",
 				Kind:      string(t.Kind()),
@@ -136,49 +138,64 @@ func Observing(observer observe.Observer) Middleware {
 				Queue:     queue,
 				Attempt:   attempt,
 			})
-			err := ErrNilHandler
-			if next != nil {
-				err = next(obsCtx, t)
-			}
-			res := observe.Result{
-				Outcome:  observe.OutcomeSuccess,
-				Duration: time.Since(startedAt),
-			}
-			if err != nil {
-				res.Err = err
-				final, known := finalAttempt(info, err)
-				res.Final = final
-				switch {
-				case errors.Is(err, ErrPanic):
-					res.Outcome = observe.OutcomePanic
-				case errors.Is(err, ErrPermanent):
-					res.Outcome = observe.OutcomePermanent
-					res.Final = true
-				case known && !final:
-					res.Outcome = observe.OutcomeRetried
-				default:
-					res.Outcome = observe.OutcomeError
+			panicked := true
+			defer func() {
+				res := observe.Result{
+					Outcome:  observe.OutcomeSuccess,
+					Duration: time.Since(startedAt),
 				}
+				if panicked {
+					res.Outcome = observe.OutcomePanic
+					res.Final = true
+				} else if err != nil {
+					res.Err = err
+					final, known := finalAttempt(info, err)
+					res.Final = final
+					switch {
+					case errors.Is(err, ErrPanic):
+						res.Outcome = observe.OutcomePanic
+					case errors.Is(err, ErrPermanent):
+						res.Outcome = observe.OutcomePermanent
+						res.Final = true
+					case known && !final:
+						res.Outcome = observe.OutcomeRetried
+					default:
+						res.Outcome = observe.OutcomeError
+					}
+				}
+				end(res)
+			}()
+			if next == nil {
+				panicked = false
+				return ErrNilHandler
 			}
-			end(res)
+			err = next(obsCtx, t)
+			panicked = false
 			return err
 		}
 	}
 }
 
 // Propagating extracts cross-boundary trace metadata from t.Headers() onto ctx
-// before invoking next. A nil propagator defaults to observe.NopPropagator().
+// before invoking next. A nil or no-op propagator skips header cloning.
 func Propagating(propagator observe.Propagator) Middleware {
-	if propagator == nil {
-		propagator = observe.NopPropagator()
+	if propagator == nil || propagator == observe.NopPropagator() {
+		return func(next HandleFunc) HandleFunc {
+			return func(ctx context.Context, t Task) error {
+				if next == nil {
+					return ErrNilHandler
+				}
+				return next(ctx, t)
+			}
+		}
 	}
 	return func(next HandleFunc) HandleFunc {
 		return func(ctx context.Context, t Task) error {
-			if headers := t.Headers(); len(headers) > 0 {
-				ctx = propagator.Extract(ctx, observe.Carrier(headers))
-			}
 			if next == nil {
 				return ErrNilHandler
+			}
+			if headers := t.Headers(); len(headers) > 0 {
+				ctx = observe.Extract(ctx, propagator, observe.Carrier(headers))
 			}
 			return next(ctx, t)
 		}

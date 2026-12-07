@@ -946,8 +946,8 @@ func TestBestEffortGetsCommittedEvents(t *testing.T) {
 	if got := best.all(); !slices.Equal(got, []event.Event{OrderPaid{OrderID: "o-1"}, Unregistered{}}) {
 		t.Fatalf("best-effort dispatcher got %v, want the committed events only", got)
 	}
-	if err := f.outbox.Shutdown(context.Background()); err != nil || !best.closed {
-		t.Fatalf("Shutdown = %v, best-effort closed %v, want it closed", err, best.closed)
+	if err := f.outbox.Shutdown(context.Background()); err != nil || best.closed {
+		t.Fatalf("Shutdown = %v, best-effort closed %v, want best-effort lifecycle owned by caller", err, best.closed)
 	}
 }
 

@@ -101,6 +101,7 @@ type Dispatcher struct {
 	unhandledEventHandler      func(UnhandledContext)
 	panicHandler               func(PanicContext)
 	shutdownInterruptedHandler func(ShutdownInterruptedContext)
+	interruptOnce              sync.Once
 	bufferSize                 int
 	admissionTimeout           time.Duration
 	rootCtx                    context.Context
@@ -226,7 +227,7 @@ func (d *Dispatcher) DispatchAll(ctx context.Context, events []event.Event) erro
 	var carrier observe.Carrier
 	if d.propagator != nil && d.propagator != observe.NopPropagator() {
 		c := observe.Carrier{}
-		d.propagator.Inject(ctx, c)
+		observe.Inject(ctx, d.propagator, c)
 		if len(c) > 0 {
 			carrier = c
 		}
@@ -302,7 +303,7 @@ func (d *Dispatcher) reject(ctx context.Context, err error, items []queued) {
 	for _, item := range items {
 		d.logger.LogAttrs(ctx, slog.LevelError, "domain event dispatch rejected",
 			append(eventAttrs(item), logging.Error(err))...)
-		_, end := d.observer.Start(ctx, observe.Operation{
+		_, end := observe.Start(ctx, d.observer, observe.Operation{
 			Component: "event.inmem",
 			Action:    "dispatch",
 			Kind:      string(item.event.Kind()),
@@ -372,8 +373,10 @@ func (d *Dispatcher) Shutdown(ctx context.Context) error {
 		}
 		return nil
 	case <-ctx.Done():
-		inFlight, pending := d.interruptShutdown()
-		d.reportShutdownInterrupted(ctx, ctx.Err(), inFlight, pending)
+		d.interruptOnce.Do(func() {
+			inFlight, pending := d.interruptShutdown()
+			d.reportShutdownInterrupted(ctx, ctx.Err(), inFlight, pending)
+		})
 		return ctx.Err()
 	}
 }
@@ -558,17 +561,15 @@ func (d *Dispatcher) handleOne(item queued, handler event.Handler) {
 	defer cancel()
 
 	startedAt := time.Now()
-	obsCtx, end := d.observer.Start(ctx, observe.Operation{
+	obsCtx, end := observe.Start(ctx, d.observer, observe.Operation{
 		Component: "event.inmem",
 		Action:    "handle",
 		Kind:      string(ev.Kind()),
 		Key:       item.key,
 		Handler:   handlerName,
 	})
-	panicked := false
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			panicked = true
 			stack := debug.Stack()
 			end(observe.Result{
 				Outcome:  observe.OutcomePanic,
@@ -590,12 +591,12 @@ func (d *Dispatcher) handleOne(item queued, handler event.Handler) {
 				slog.Any("event", ev),
 				slog.Any("panic", recovered),
 				slog.String("stack_trace", string(stack)))...)
-		} else if !panicked {
-			end(observe.Result{
-				Outcome:  observe.OutcomeSuccess,
-				Duration: time.Since(startedAt),
-			})
+			return
 		}
+		end(observe.Result{
+			Outcome:  observe.OutcomeSuccess,
+			Duration: time.Since(startedAt),
+		})
 	}()
 
 	handler.Handle(obsCtx, ev)
@@ -611,9 +612,7 @@ func (d *Dispatcher) handlerContext(item queued) (context.Context, context.Cance
 	} else {
 		ctx, cancel = context.WithCancel(d.rootCtx)
 	}
-	if d.propagator != nil && len(item.carrier) > 0 {
-		ctx = d.propagator.Extract(ctx, item.carrier)
-	}
+	ctx = observe.Extract(ctx, d.propagator, item.carrier)
 	ctx = context.WithValue(ctx, sourceContextKey{}, item.source)
 	ctx = context.WithValue(ctx, followUpKey{}, d)
 

@@ -19,15 +19,19 @@ type recordKey struct {
 	key   string
 }
 
-// Store is an in-memory idempotency.Store. Complete inside a transaction
-// commits atomically when that transaction commits. Set Manager to scope the
-// Store to one database so another Manager's transaction returns
+type liveKey struct{}
+
+// Store is an in-memory idempotency.Store. Complete inside a transaction holds
+// the record (as by a database row lock) until the transaction ends and applies
+// StatusCompleted once that transaction commits. Set Manager to scope the Store
+// to one database so another Manager's transaction returns
 // transaction.ErrForeignTransaction. Its methods are safe for concurrent use.
 type Store struct {
 	Manager *transaction.Manager
 
 	mu      sync.Mutex
 	records map[recordKey]idempotency.Record
+	held    map[recordKey]context.Context
 }
 
 var _ idempotency.Store = (*Store)(nil)
@@ -50,7 +54,9 @@ func (s *Store) Acquire(_ context.Context, req idempotency.AcquireRequest) (idem
 
 	k := recordKey{scope: req.Scope, key: req.Key}
 	existing, found := s.records[k]
-	if found && !existing.ExpiresAt.IsZero() && !req.Now.Before(existing.ExpiresAt) {
+	held := s.heldLocked(k)
+	if found && !held && !existing.ExpiresAt.IsZero() && !req.Now.Before(existing.ExpiresAt) &&
+		(existing.Status == idempotency.StatusCompleted || !req.Now.Before(existing.LeaseUntil)) {
 		delete(s.records, k)
 		found = false
 	}
@@ -65,7 +71,7 @@ func (s *Store) Acquire(_ context.Context, req idempotency.AcquireRequest) (idem
 				Record:  cloneRecord(existing),
 			}, nil
 		}
-		if req.Now.Before(existing.LeaseUntil) {
+		if held || req.Now.Before(existing.LeaseUntil) {
 			return idempotency.AcquireResult{
 				Outcome: idempotency.AcquireInProgress,
 				Record:  cloneRecord(existing),
@@ -116,7 +122,8 @@ func (s *Store) Acquire(_ context.Context, req idempotency.AcquireRequest) (idem
 }
 
 // Complete marks the record completed fenced by lease. When ctx carries a live
-// transaction, the transition applies when that transaction commits.
+// transaction, the record is held until that transaction ends and transitions
+// to StatusCompleted once the transaction commits.
 func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response []byte, expiresAt time.Time) error {
 	if err := s.foreign(ctx); err != nil {
 		return err
@@ -138,9 +145,20 @@ func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response 
 	switch {
 	case errors.Is(err, transaction.ErrNoTransaction):
 		return s.applyComplete(lease, copied, expiresAt)
-	default:
+	case err != nil:
 		return err
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkLeaseLocked(lease); err != nil {
+		return err
+	}
+	if s.held == nil {
+		s.held = make(map[recordKey]context.Context)
+	}
+	s.held[recordKey{scope: lease.Scope, key: lease.Key}] = ctx
+	return nil
 }
 
 // Release deletes an in-progress record fenced by lease.
@@ -148,6 +166,9 @@ func (s *Store) Release(_ context.Context, lease idempotency.Lease) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := recordKey{scope: lease.Scope, key: lease.Key}
+	if s.heldLocked(k) {
+		return idempotency.ErrLeaseLost
+	}
 	rec, found := s.records[k]
 	if !found || rec.Status != idempotency.StatusInProgress || rec.Owner != lease.Owner || rec.Attempt != lease.Attempt {
 		return idempotency.ErrLeaseLost
@@ -156,12 +177,19 @@ func (s *Store) Release(_ context.Context, lease idempotency.Lease) error {
 	return nil
 }
 
-// Purge deletes all records whose ExpiresAt < before.
+// Purge deletes all records whose ExpiresAt < before, preserving held records
+// and active unexpired leases.
 func (s *Store) Purge(_ context.Context, before time.Time) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var deleted int64
 	for k, rec := range s.records {
+		if s.heldLocked(k) {
+			continue
+		}
+		if rec.Status == idempotency.StatusInProgress && !rec.LeaseUntil.Before(before) {
+			continue
+		}
 		if !rec.ExpiresAt.IsZero() && rec.ExpiresAt.Before(before) {
 			delete(s.records, k)
 			deleted++
@@ -177,9 +205,25 @@ func (s *Store) Count() int {
 	return len(s.records)
 }
 
+func (s *Store) heldLocked(k recordKey) bool {
+	ctx, found := s.held[k]
+	if !found {
+		return false
+	}
+	if _, err := transaction.Value(ctx, liveKey{}, func() bool { return true }); err != nil {
+		delete(s.held, k)
+		return false
+	}
+	return true
+}
+
 func (s *Store) checkLease(lease idempotency.Lease) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.checkLeaseLocked(lease)
+}
+
+func (s *Store) checkLeaseLocked(lease idempotency.Lease) error {
 	k := recordKey{scope: lease.Scope, key: lease.Key}
 	rec, found := s.records[k]
 	if !found || rec.Status != idempotency.StatusInProgress || rec.Owner != lease.Owner || rec.Attempt != lease.Attempt {
@@ -192,6 +236,7 @@ func (s *Store) applyComplete(lease idempotency.Lease, response []byte, expiresA
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := recordKey{scope: lease.Scope, key: lease.Key}
+	delete(s.held, k)
 	rec, found := s.records[k]
 	if !found || rec.Status != idempotency.StatusInProgress || rec.Owner != lease.Owner || rec.Attempt != lease.Attempt {
 		return idempotency.ErrLeaseLost

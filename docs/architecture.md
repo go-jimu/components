@@ -187,7 +187,8 @@ type Attempt struct {
     Delay  time.Duration
 }
 
-func WithMaxAttempts(n int) Option            // default 3
+func WithMaxAttempts(n int) Option            // default 3 (n >= 1)
+func WithUnlimitedAttempts() Option           // bound via ctx / WithMaxElapsed
 func WithMaxElapsed(d time.Duration) Option
 func WithBackoff(b Backoff) Option            // default Exponential{}
 func WithIf(pred func(error) bool) Option     // required (or WithErrors)
@@ -285,6 +286,8 @@ type PropagatorFunc struct {
 }
 func NopPropagator() Propagator
 func MultiPropagator(propagators ...Propagator) Propagator
+func Inject(ctx context.Context, propagator Propagator, carrier Carrier)
+func Extract(ctx context.Context, propagator Propagator, carrier Carrier) context.Context
 
 type Operation struct {
     Component, Action, Kind, Key, ID, Handler, Queue, Scope string
@@ -305,6 +308,7 @@ type Observer interface {
 type ObserverFunc func(ctx context.Context, op Operation) (context.Context, func(Result))
 func NopObserver() Observer
 func Multi(observers ...Observer) Observer
+func Start(ctx context.Context, observer Observer, op Operation) (context.Context, func(Result))
 ```
 
 ---
@@ -343,23 +347,28 @@ and read-side reliability loop, each with a `<pkg>test` in-memory store and
 | Pattern | Package | Responsibility |
 |---|---|---|
 | Transactional Outbox | `event/outbox` (+ `outboxtest`) | Record must-run domain events atomically with aggregate writes and relay them after commit |
-| Transactional Inbox | `message/inbox` (+ `inboxtest`) | Deduplicate `(consumer, message_id)` inside the consumer's local transaction (`Do`, `DoInTx`, `Middleware`, `lifecycle.Runner` purge) |
-| Write Idempotency | `idempotency` (+ `idempotencytest`) | Lease-fenced `in_progress` → `completed` response snapshot state machine with SHA-256 request `Fingerprint` (`Execute`, `ExecuteInTx`, `Do`, `DoInTx`, `lifecycle.Runner` purge) |
+| Transactional Inbox | `message/inbox` (+ `inboxtest`) | Deduplicate `(consumer, message_id)` inside the consumer's local transaction (`Within`, `JoinTx`, `Middleware`, `lifecycle.Runner` purge) |
+| Write Idempotency | `idempotency` (+ `idempotencytest`) | Lease-fenced `in_progress` → `completed` response snapshot state machine with SHA-256 request `Fingerprint` (`Execute`, `ExecuteWithin`, `Do`, `DoWithin`, `lifecycle.Runner` purge) |
 
 ### Key Safety Invariants
 
 - **`message/inbox`**:
-  - `Do` wraps `Store.Record` + `fn` in `tx.Within`, short-circuiting on
-    `ErrDuplicate` and rolling back the inbox row on `fn` failure.
-  - `DoInTx` joins an existing transaction so callers avoid `transaction.ErrNested`.
+  - `Within` wraps `Store.Record` + `fn` in `tx.Within`, short-circuiting on
+    `ErrDuplicate` (which must leave the transaction usable and committable) and
+    rolling back the inbox row on `fn` failure.
+  - `JoinTx` joins an existing transaction so callers avoid `transaction.ErrNested`.
 - **`idempotency`**:
-  - `ExecuteInTx` / `DoInTx` acquire the `in_progress` lease outside the write
-    transaction and call `Store.Complete` inside `tx.Within`, committing
+  - `ExecuteWithin` / `DoWithin` acquire the `in_progress` lease outside the
+    write transaction and call `Store.Complete` inside `tx.Within`, committing
     business state and `StatusCompleted` + response snapshot atomically.
-  - Known rollback errors release the lease immediately for instant retry.
+  - Known rollback errors (and panics inside `fn` before commit in
+    `ExecuteWithin`) release the lease immediately for instant retry;
+    non-transactional `Execute` keeps the lease held on panic because an
+    external side effect may already have occurred.
   - **`transaction.ErrOutcomeUnknown` never releases the lease**: if the
     database commit succeeded, the next retry immediately replays the stored
     response; if it rolled back, a retry reclaims the record once the lease
     expires.
-  - `Do(ctx, guard, ...)` and `DoInTx(ctx, guard, tx, ...)` follow Go's
-    `ctx`-first parameter convention.
+  - `Do(ctx, guard, ...)` and `DoWithin(ctx, guard, tx, ...)` follow Go's
+    `ctx`-first parameter convention and encode JSON responses (protobuf callers
+    use `ExecuteWithin` + `FingerprintBytes`).

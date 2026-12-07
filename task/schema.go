@@ -1,6 +1,7 @@
 package task
 
 import (
+	"fmt"
 	"reflect"
 	"sync"
 )
@@ -90,6 +91,61 @@ func (r *SchemaRegistry) Register(def Definition, factory func() any) error {
 	}
 	r.byPayloadTyp[payloadType] = def
 	return nil
+}
+
+// registerTyped registers def for concrete payload Go type typ without
+// silently overwriting a different Go type already bound to def.Kind.
+// Re-registering the exact same kind and Go type is idempotent. The returned
+// rollback function restores the prior entry when a caller (such as Bind)
+// needs to undo a newly added schema after a downstream registration failure.
+func (r *SchemaRegistry) registerTyped(def Definition, typ reflect.Type, factory func() any) (func(), error) {
+	if def.Kind == "" {
+		return nil, ErrEmptyKind
+	}
+	if factory == nil {
+		return nil, ErrNilPayloadFactory
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if existing, ok := r.byPayloadTyp[typ]; ok && existing.Kind != def.Kind {
+		return nil, ErrDuplicatePayloadType
+	}
+	prev, existed := r.byKind[def.Kind]
+	if existed {
+		if prev.payloadType != typ {
+			return nil, fmt.Errorf("%w: %s already bound to %s, cannot bind %s", ErrDuplicateKind, def.Kind, prev.payloadType, typ)
+		}
+		if prev.def == def {
+			return func() {}, nil
+		}
+	}
+
+	r.byKind[def.Kind] = schemaEntry{
+		def:         def,
+		factory:     factory,
+		payloadType: typ,
+	}
+	r.byPayloadTyp[typ] = def
+
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		cur, ok := r.byKind[def.Kind]
+		if !ok || cur.payloadType != typ {
+			return
+		}
+		if existed {
+			r.byKind[def.Kind] = prev
+			r.byPayloadTyp[typ] = prev.def
+			return
+		}
+		delete(r.byKind, def.Kind)
+		if mapped, ok := r.byPayloadTyp[typ]; ok && mapped.Kind == def.Kind {
+			delete(r.byPayloadTyp, typ)
+		}
+	}, nil
 }
 
 // Resolve returns a fresh payload target for kind, or ErrUnknownKind.

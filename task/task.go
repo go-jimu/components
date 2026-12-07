@@ -112,7 +112,7 @@ func DecodePayload(t Task, target any) error {
 // ErrNilDecodeTarget, ErrEmptyPayloadCodec, ErrUnknownPayloadCodec, or the
 // codec's error wrapped with ErrPermanent; see "Handling".
 func DecodePayloadWithCodec(t Task, codecName string, target any) error {
-	if target == nil {
+	if isNil(target) {
 		return ErrNilDecodeTarget
 	}
 	codec, err := lookupPayloadCodec(codecName)

@@ -11,14 +11,18 @@ type HandlerOption func(*handlerConfig)
 
 type handlerConfig struct {
 	codec      string
+	codecSet   bool
 	middleware []Middleware
 }
 
 // WithCodec forces a specific codec name when decoding payloads inside a typed
-// Handler instead of reading t.PayloadCodec().
+// Handler instead of reading t.PayloadCodec(). NewHandler validates the codec
+// name at construction and returns ErrEmptyPayloadCodec or
+// ErrUnknownPayloadCodec when invalid.
 func WithCodec(codecName string) HandlerOption {
 	return func(c *handlerConfig) {
 		c.codec = normalizePayloadCodec(codecName)
+		c.codecSet = true
 	}
 }
 
@@ -39,8 +43,8 @@ func validateConcretePayloadType[T any]() error {
 
 // RegisterSchema registers concrete value type T (such as WelcomeEmail or a
 // generated protobuf struct) in r under def without writing a manual factory
-// closure. It returns ErrNilRegistry, ErrInvalidPayloadType, or the
-// SchemaRegistry.Register errors.
+// closure. Re-registering the same kind and Go type is idempotent; binding a
+// different Go type to an already-registered kind returns ErrDuplicateKind.
 func RegisterSchema[T any](r *SchemaRegistry, def Definition) error {
 	if r == nil {
 		return ErrNilRegistry
@@ -48,7 +52,8 @@ func RegisterSchema[T any](r *SchemaRegistry, def Definition) error {
 	if err := validateConcretePayloadType[T](); err != nil {
 		return err
 	}
-	return r.Register(def, func() any { return new(T) })
+	_, err := r.registerTyped(def, reflect.TypeFor[T](), func() any { return new(T) })
+	return err
 }
 
 type typedHandler[T any] struct {
@@ -67,9 +72,6 @@ func (h typedHandler[T]) Handle(ctx context.Context, t Task) error {
 	if codec == "" {
 		codec = t.PayloadCodec()
 	}
-	if codec == "" {
-		codec = JSONCodec
-	}
 	if err := DecodePayloadWithCodec(t, codec, payload); err != nil {
 		return err
 	}
@@ -78,9 +80,11 @@ func (h typedHandler[T]) Handle(ctx context.Context, t Task) error {
 
 // NewHandler constructs a typed Handler for kind that decodes each Task
 // payload into *T before invoking fn. T must be a non-pointer concrete type
-// (such as WelcomeEmail or testdata.TestModel). Codec errors wrap
-// ErrPermanent automatically. For raw Task access, use NewRawHandler or
-// implement Handler directly.
+// (such as WelcomeEmail or testdata.TestModel). When WithCodec is omitted,
+// Handle uses t.PayloadCodec() and returns ErrEmptyPayloadCodec if none was
+// recorded on the task. Codec unmarshal errors wrap ErrPermanent
+// automatically. For raw Task access, use NewRawHandler or implement Handler
+// directly.
 func NewHandler[T any](kind Kind, fn func(context.Context, Task, *T) error, opts ...HandlerOption) (Handler, error) {
 	if kind == "" {
 		return nil, ErrEmptyKind
@@ -97,6 +101,13 @@ func NewHandler[T any](kind Kind, fn func(context.Context, Task, *T) error, opts
 			opt(&cfg)
 		}
 	}
+	if cfg.codecSet {
+		codec, err := lookupPayloadCodec(cfg.codec)
+		if err != nil {
+			return nil, err
+		}
+		cfg.codec = codec.Name()
+	}
 	var h Handler = typedHandler[T]{kind: kind, codec: cfg.codec, fn: fn}
 	if len(cfg.middleware) > 0 {
 		h = Chain(h, cfg.middleware...)
@@ -105,7 +116,9 @@ func NewHandler[T any](kind Kind, fn func(context.Context, Task, *T) error, opts
 }
 
 // Bind registers schema T for def in registry and registers the typed Handler
-// on registrar in one step.
+// on registrar in one step. If registrar rejects the handler, any newly added
+// schema registration is rolled back so registry is not left partially
+// populated.
 func Bind[T any](
 	registry *SchemaRegistry,
 	registrar Registrar,
@@ -123,8 +136,13 @@ func Bind[T any](
 	if err != nil {
 		return err
 	}
-	if err := RegisterSchema[T](registry, def); err != nil {
+	rollback, err := registry.registerTyped(def, reflect.TypeFor[T](), func() any { return new(T) })
+	if err != nil {
 		return err
 	}
-	return registrar.Register(h)
+	if err := registrar.Register(h); err != nil {
+		rollback()
+		return err
+	}
+	return nil
 }

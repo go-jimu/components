@@ -131,4 +131,70 @@ var storeCases = []struct {
 			t.Fatalf("fresh key after purge = %v, want ErrDuplicate", err)
 		}
 	}},
+	{"RecordDuplicateKeepsTransactionUsable", func(t *testing.T, h Harness, base time.Time) {
+		if err := h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			return h.Store.Record(ctx, "consumer-a", "msg-1", base)
+		}); err != nil {
+			t.Fatalf("seed Record = %v", err)
+		}
+
+		// A duplicate check returning ErrDuplicate must leave the transaction
+		// active and committable (e.g., ON CONFLICT DO NOTHING, not raw 23505).
+		err := h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			if recErr := h.Store.Record(ctx, "consumer-a", "msg-1", base.Add(time.Second)); !errors.Is(recErr, inbox.ErrDuplicate) {
+				t.Fatalf("duplicate Record = %v, want ErrDuplicate", recErr)
+			}
+			return h.Store.Record(ctx, "consumer-a", "msg-2", base.Add(time.Second))
+		})
+		if err != nil {
+			t.Fatalf("commit after ignored ErrDuplicate = %v, want nil", err)
+		}
+
+		// Verify msg-2 committed durably.
+		if err := h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			return h.Store.Record(ctx, "consumer-a", "msg-2", base.Add(2*time.Second))
+		}); !errors.Is(err, inbox.ErrDuplicate) {
+			t.Fatalf("msg-2 after commit = %v, want ErrDuplicate", err)
+		}
+	}},
+	{"RecordConcurrentTransactionsDeduplicate", func(t *testing.T, h Harness, base time.Time) {
+		tx1Recorded := make(chan struct{})
+		tx1Done := make(chan error, 1)
+		tx2Done := make(chan error, 1)
+
+		go func() {
+			tx1Done <- h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+				if err := h.Store.Record(ctx, "consumer-a", "race-1", base); err != nil {
+					close(tx1Recorded)
+					return err
+				}
+				close(tx1Recorded)
+				time.Sleep(20 * time.Millisecond)
+				return nil
+			})
+		}()
+
+		go func() {
+			<-tx1Recorded
+			tx2Done <- h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+				return h.Store.Record(ctx, "consumer-a", "race-1", base)
+			})
+		}()
+
+		err1 := <-tx1Done
+		err2 := <-tx2Done
+		if err1 != nil {
+			t.Fatalf("tx1 = %v, want nil", err1)
+		}
+		if !errors.Is(err2, inbox.ErrDuplicate) && !errors.Is(err2, transaction.ErrConflict) {
+			t.Fatalf("tx2 = %v, want ErrDuplicate or transaction.ErrConflict", err2)
+		}
+
+		// Final state must have race-1 durably recorded.
+		if err := h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			return h.Store.Record(ctx, "consumer-a", "race-1", base.Add(time.Second))
+		}); !errors.Is(err, inbox.ErrDuplicate) {
+			t.Fatalf("post-race Record = %v, want ErrDuplicate", err)
+		}
+	}},
 }

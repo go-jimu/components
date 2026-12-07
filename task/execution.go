@@ -6,7 +6,7 @@ type executionInfoContextKey struct{}
 
 // ExecutionInfo carries provider worker metadata for the current processing
 // attempt. The adapter's worker stores it with ContextWithExecutionInfo;
-// processors and Logging read it with ExecutionInfoFromContext. See
+// handlers and Logging read it with ExecutionInfoFromContext. See
 // "Vocabulary".
 type ExecutionInfo struct {
 	taskID        string
