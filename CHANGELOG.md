@@ -1,6 +1,6 @@
 # Change log
 
-## v0.13.0
+## v1.0.0
 
 - Changed: flattened and unified the repository layout toward v1.0, enforced by
   root `architecture_test.go` (`L2 → L1 → L0`, pure-stdlib L0 kernel, zero

@@ -3,8 +3,8 @@
 > This document records the repository-wide design intent, package layout,
 > dependency layering, cross-cutting contracts (`retry`, `lifecycle`,
 > `observe`), unified async ergonomics, and transactional reliability
-> primitives (`event/outbox`, `message/inbox`, `idempotency`) established on
-> `release/v0.13.0` toward `v1.0.0`.
+> primitives (`event/outbox`, `message/inbox`, `idempotency`) established for
+> `v1.0.0`.
 
 ## 0. Design Intent & Principles
 
