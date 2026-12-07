@@ -1,38 +1,16 @@
-# Repository Guidance for Code Agents
+# AGENTS.md
 
-A Go component library. Verify every change with `make test` (race detector
-on) and `make lint`, as CI does. `make lint` needs golangci-lint v2, which
-`make tools` installs.
+Verify changes with `make test`, `make benchmark extend=-benchtime=1x`, and `make lint` (`architecture_test.go` and `.golangci.yml` enforce layering, dependency redlines, and style). Read `docs/architecture.md`, `go doc -all <pkg>`, and `<pkg>/example_test.go` before editing a package.
 
-## Using a package
+## Design intent
 
-Before writing or changing code that uses a package:
+`go-jimu/components` is the provider-neutral contract and runtime-primitive layer of the `template → contrib → components` triad. Application code depends on this repository alone; concrete brokers, ORMs, telemetry SDKs, and DI wiring stay outside in `contrib` and `template`.
 
-1. Find it in the package map in `README.md`.
-2. Read `go doc -all <package>`. The package documentation holds its rules,
-   contracts, and error identities, and its rules are the bar for done.
-3. Read its `example_test.go`, which sets the usage shape and runs.
-4. Read its README when it has one: `config`, `encoding`, `fsm`, and
-   `taskqueue` walk through longer code there, and `taskqueue/README.md`
-   holds the provider adapter checklist.
+## Principles
 
-## Changing the library
-
-- Keep exported API backward-compatible when practical. A breaking change
-  uses a `!` commit type, such as `refactor(fsm)!:`.
-- Record every user-visible change in `CHANGELOG.md` under the next patch
-  tag, such as `## v0.12.11`, in entries headed Added, Changed, Fixed,
-  Deprecated, Removed, or Docs.
-
-## Writing docs
-
-Doc comments and READMEs are written for agents: write and revise them with
-the `writing-for-agents` skill. In this repository that means:
-
-- `doc.go` holds each contract once, one `# Section` per concept, with the
-  choice of path and numbered composition steps up front.
-- A symbol comment states its own contract (inputs, defaults, errors) and
-  points to the `doc.go` section by name, as in `See "Events".`
-- A README walks through longer code and links to `go doc` for the rules.
-- One term per concept, instructions stated positively, and every pointer
-  names a section that exists.
+- **Contracts over frameworks**: Ship small, orthogonal Go primitives rather than an application framework. Never couple packages to a DI container, web/RPC stack, ORM, broker, or telemetry SDK.
+- **Explicit failure semantics**: Keep transient conflicts, permanent failures (`retry.ErrPermanent`), and unknown outcomes (`transaction.ErrOutcomeUnknown`) distinct. Never blindly retry unknown errors or silently drop failures.
+- **One kernel, one vocabulary**: Reuse `lifecycle`, `retry`, and `observe` instead of inventing package-local lifecycle, backoff, or trace hooks; keep `Close`/`Shutdown` off application-facing ports; speak one vocabulary (`Kind`, `Handler`, `ErrPermanent`) across async packages.
+- **Safe defaults, zero magic**: Constructors start no background goroutines until `Start`/`Run`; retries require explicit predicates and jitter by default; avoid `init()` registration (except explicit blank-imported codecs in `encoding/*`).
+- **Pragmatic generics**: Preserve non-generic `Handler` interfaces for multi-kind handlers and middleware; add single-type-parameter generic adapters and one-step binding for single-type cases without complex type gymnastics.
+- **Executable contracts**: Pair every persistence `Store` interface with a `<pkg>test` in-memory store and `TestStore` conformance suite so downstream adapters are verified against the exact contract.

@@ -1,5 +1,88 @@
 # Change log
 
+## v1.0.0
+
+### Migrating from v0.12
+
+| v0.12 | v1.0 |
+|---|---|
+| `ddd/event.Event`, `Kind`, `Events`, `Collection`, `Keyed`, `Handler`, `Dispatcher`, `Subscriber`, `ErrDispatcherClosed` | `event` (same names) |
+| `ddd/event.InMemoryDispatcher`, `NewDispatcher` | `event/inmem.Dispatcher`, `inmem.New`; call `Start` before dispatching |
+| `InMemoryDispatcher.Close` | `inmem.Dispatcher.Shutdown` |
+| `ddd/event.ErrAdmissionTimeout`, `SourceContext`, `PanicContext`, `UnhandledContext`, and the dispatcher options | `event/inmem` (same names) |
+| `CloseInterruptedContext`, `WithCloseInterruptedHandler` | `inmem.ShutdownInterruptedContext`, `inmem.WithShutdownInterruptedHandler` |
+| `Subscriber.Subscribe(h)` | `Subscriber.Subscribe(h) error`; `event.Bind[E](sub, fn)` for one event type |
+| `DispatchAll` outside a transaction, handlers run at once | in `transaction.Within`, `inmem` runs handlers after commit |
+| `ddd/event/outbox` | `event/outbox` |
+| `outbox.Close` | `outbox.Shutdown` |
+| `outbox.WithBackoff(min, max)` | `outbox.WithBackoff(retry.Exponential(retry.ExponentialConfig{Min: min, Max: max}))` |
+| `outbox.WithTrace(capture, restore)` | `outbox.WithPropagator(observe.NewPropagator(inject, extract))` |
+| `outbox.ErrPermanent` | unchanged, now an alias of `retry.ErrPermanent` |
+| `ddd/message` | `message` |
+| `message.Runner` | removed; provider runtimes implement `lifecycle.Runner` |
+| `PayloadRegistry.Register` on a registered kind replaced it | returns `ErrDuplicateKind` |
+| `sloghelper` | `logging` |
+| `sloghelper.NewLog` | `logging.New` |
+| `sloghelper.ErrorKey` (var) | `logging.ErrorKey` (const); `logging.ErrorAttr(key, err)` for another key |
+| `sloghelper.StackTracer` | removed; `logging.Error` renders any error implementing `slog.LogValuer` |
+| `taskqueue` | `task` |
+| `TaskType`, `ErrEmptyType` | `task.Kind`, `task.ErrEmptyKind` |
+| `Processor`, `ProcessorFunc`, `NewProcessor(kind, fn)` | `task.Handler`, `task.HandleFunc`, `task.NewRawHandler(kind, fn)`; `task.NewHandler[T]` / `task.Bind[T]` for typed payloads |
+| `Chain(ProcessorFunc, ...)` | `task.ChainFunc(HandleFunc, ...)`; `task.Chain(Handler, ...)` |
+| `NewEncodedTask` | `task.NewEncoded`; `task.NewJSON`, `task.NewProto` |
+| `PeriodicTask`, `NewPeriodicTask`, `PeriodicTaskRegistrar` | `task.Periodic`, `task.NewPeriodic`, `task.PeriodicRegistrar` |
+| `PeriodicTaskScheduler`, `Runner`, `Worker` | removed; provider runtimes implement `lifecycle.Runner` or `lifecycle.Service` |
+| `idempotency`, `message/inbox`, `lifecycle`, `observe`, `retry` | new packages |
+
+- Changed: flattened the repository layout, enforced by root
+  `architecture_test.go` (`L2 → L1 → L0`, a pure-stdlib L0 kernel, and no
+  heavy SDK among the transitive dependencies of non-test code); see the
+  migration table above. `Close` left the application-facing ports: runtime
+  lifecycle lives in `lifecycle`.
+- Added: `retry` (go-jimu/components#102) — `Backoff` strategies
+  (`Exponential` and `Constant`, Full/Equal/None jitter, injectable `Rand`),
+  predicate-required conditional retry (`Do` / `DoValue[T]`), and the shared
+  `ErrPermanent` that `event/outbox`, `message`, and `task` alias.
+- Added: `lifecycle` (go-jimu/components#103) — `Service` (`Start`/`Shutdown`)
+  and `Runner` (`Run`/`Shutdown`), the two-phase shutdown `Gate`, `Adapt`,
+  which escalates a Runner that stops before `Shutdown` (`ErrUnexpectedExit`
+  for a nil return), and the LIFO `Group`.
+- Added: `observe` (go-jimu/components#101) — `Carrier`, `Propagator`
+  (`NewPropagator`, `MultiPropagator`), `Observer` (`MultiObserver`), and
+  `Attr*` keys, used by `event/inmem`, `event/outbox`, `message`, and `task`.
+  `message.PropagatingPublisher` and `task.PropagatingEnqueuer` inject the
+  trace at composition.
+- Added: typed handlers and one-step binding (go-jimu/components#99):
+  `event.NewHandler[E]` / `event.Bind[E]`, `outbox.NewHandler[E]` /
+  `outbox.Bind[E]`, `message.NewHandler[P]` / `message.Bind[P]`, and
+  `task.RegisterSchema[T]` / `task.NewHandler[T]` / `task.Bind[T]`.
+- Added: `message/inbox` and `idempotency` (go-jimu/components#100), each with
+  an in-memory store and a `TestStore` conformance suite: transactional
+  `(consumer, message_id)` deduplication that reports duplicates, and
+  lease-fenced response replay keyed by `Request{Scope, Key, Fingerprint}`
+  that holds the lease on an unknown outcome (`ErrOutcomeUnknown`).
+- Changed: `event/inmem` dispatches inside `transaction.Within` after commit
+  and drops the events of a rolled-back transaction.
+- Changed: `event/outbox.DispatchAll` keeps recording after `Shutdown`
+  instead of returning `event.ErrDispatcherClosed`.
+- Changed: a missing or unknown task payload codec fails decoding with
+  `task.ErrPermanent`.
+- Changed: `logging.Error` renders any error implementing `slog.LogValuer`;
+  `github.com/samber/oops`, and the `go.opentelemetry.io/otel/trace` it
+  brought in, are no longer dependencies.
+- Fixed: an outbox record committed while its Relay was starting waited for
+  the next poll; the Relay now claims it at once.
+- Changed: `event/outbox.Store.Purge` now returns `(int64, error)` matching
+  `inbox.Store.Purge` and `idempotency.Store.Purge`; `Outbox.Shutdown` no
+  longer implicitly shuts down a dispatcher passed via `WithBestEffort` (the
+  caller owns its lifecycle).
+- Changed: replaced archived `gopkg.in/yaml.v3` in `encoding/yaml` with
+  `go.yaml.in/yaml/v3` and updated direct/indirect dependencies (`fsnotify`,
+  `go-toml/v2`, `protobuf`, `x/sys`) to resolve `GO-2026-6629` and
+  `GO-2026-5024`.
+- Docs: refreshed `README.md`, `AGENTS.md`, `task/README.md`, and package
+  `doc.go` contracts to reflect the unified v1.0 layout and conventions.
+
 ## v0.12.14
 
 - Fixed: a starting outbox Relay put back to pending the failed records of

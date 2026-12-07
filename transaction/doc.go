@@ -59,6 +59,13 @@
 // such as an aggregate spread over several tables, runs in WithinOrJoin: it
 // joins the caller's transaction, or opens one when there is none.
 //
+// WithinOrJoin belongs to Manager, and application code gets Transactor's
+// Within only, because a failure in a joined transaction fails the whole use
+// case: on some databases, such as PostgreSQL, a failed statement aborts the
+// transaction, and every later statement fails until it ends. Code that joins
+// a transaction, such as message/inbox.JoinTx, returns its error, and the use
+// case returns it from Within.
+//
 // # Conflict and unknown outcome
 //
 // Within returns an error matching one of two sentinels when the transaction

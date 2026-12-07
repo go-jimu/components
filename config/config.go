@@ -14,7 +14,8 @@ import (
 	_ "github.com/go-jimu/components/encoding/proto"
 	_ "github.com/go-jimu/components/encoding/toml"
 	_ "github.com/go-jimu/components/encoding/yaml"
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/retry"
 )
 
 var (
@@ -54,6 +55,12 @@ const (
 	watchRetryInitial = time.Second
 	watchRetryCap     = 30 * time.Second
 )
+
+var watchRetryBackoff = retry.Exponential(retry.ExponentialConfig{
+	Min:    watchRetryInitial,
+	Max:    watchRetryCap,
+	Jitter: retry.JitterEqual,
+})
 
 type config struct {
 	opts     options
@@ -102,7 +109,7 @@ func New(opts ...Option) Config {
 }
 
 func (c *config) watch(index int, w Watcher) {
-	delay := watchRetryInitial
+	attempt := 0
 	for {
 		kvs, err := w.Next()
 		if err != nil {
@@ -110,22 +117,25 @@ func (c *config) watch(index int, w Watcher) {
 				slog.Info("config watcher stopped")
 				return
 			}
+			attempt++
+			delay := watchRetryBackoff.Next(attempt)
 			slog.Error("failed to watch next config",
-				slog.Duration("retry_in", delay), sloghelper.Error(err))
+				slog.Duration("retry_in", delay), logging.Error(err))
+			timer := time.NewTimer(delay)
 			select {
 			case <-c.done:
+				timer.Stop()
 				return
-			case <-time.After(delay):
+			case <-timer.C:
 			}
-			delay = nextWatchRetryDelay(delay)
 			continue
 		}
-		delay = watchRetryInitial
+		attempt = 0
 		if len(kvs) == 0 {
 			continue
 		}
 		if err = c.reload(index, kvs); err != nil {
-			slog.Error("failed to reload config", sloghelper.Error(err))
+			slog.Error("failed to reload config", logging.Error(err))
 			continue
 		}
 		c.notify()
@@ -144,10 +154,6 @@ func (c *config) reload(index int, kvs []*KeyValue) error {
 	}
 	c.snapshots[index] = snapshot
 	return nil
-}
-
-func nextWatchRetryDelay(delay time.Duration) time.Duration {
-	return min(2*delay, watchRetryCap)
 }
 
 // notify updates cached values that changed and calls their observers.
@@ -261,7 +267,7 @@ func (c *config) load() error {
 		snapshots = append(snapshots, kvs)
 	}
 	if err := c.reader.Reset(flattenKeyValues(snapshots, -1, nil)...); err != nil {
-		slog.Error("failed to load config sources", sloghelper.Error(err))
+		slog.Error("failed to load config sources", logging.Error(err))
 		return err
 	}
 	c.snapshots = snapshots
@@ -274,7 +280,7 @@ func (c *config) load() error {
 	for _, src := range c.opts.sources {
 		w, err := src.Watch()
 		if err != nil {
-			slog.Error("failed to watch config source", sloghelper.Error(err))
+			slog.Error("failed to watch config source", logging.Error(err))
 			for _, started := range watchers {
 				_ = started.Stop()
 			}
