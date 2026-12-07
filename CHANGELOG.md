@@ -1,5 +1,58 @@
 # Change log
 
+## v0.13.0
+
+- Changed: flattened and unified the repository layout toward v1.0, enforced by
+  root `architecture_test.go` (`L2 → L1 → L0`, pure-stdlib L0 kernel, zero
+  heavy SDK dependencies):
+  - Removed the `ddd/` namespace: `ddd/event` → `event` (L0 pure-stdlib
+    contracts) + `event/inmem` (in-memory best-effort `Dispatcher`),
+    `ddd/event/outbox` → `event/outbox`, and `ddd/message` → `message`.
+  - Renamed `sloghelper` → `logging` (`NewLog` → `New`, `ErrorKey` is now a
+    constant alongside `ErrorAttr`, and archived `github.com/pkg/errors` is
+    removed).
+  - Renamed `taskqueue` → `task` and aligned vocabulary with `event` and
+    `message` (`Kind`, `Handler`/`HandleFunc`, `Chain` on `Handler`,
+    `NewEncoded`/`NewJSON`/`NewProto`, `Periodic`/`PeriodicRegistrar`,
+    `ErrDuplicate`, `ErrPermanent`).
+  - Removed `Close` from `event.Dispatcher`, `message.Runner`, and
+    `taskqueue.Runner`/`Worker`; runtime lifecycle is consolidated in
+    `lifecycle`.
+- Added: `retry` (go-jimu/components#102) — zero-dependency `Backoff`
+  strategies (`Exponential` and `Constant` with Full/Equal/None jitter),
+  predicate-required conditional retry (`Do` / `DoValue[T]`), and shared
+  `ErrPermanent` (aliased by `event/outbox`, `message`, and `task`). `config`
+  watcher retries and `event/outbox` relay backoff now reuse `retry.Backoff`.
+- Added: `lifecycle` (go-jimu/components#103) — uniform `Service`
+  (`Start`/`Shutdown`) and `Runner` (`Run`/`Shutdown`) contracts, reusable
+  two-phase shutdown state machine `Gate`, fatal-error escalation wrapper
+  `Adapt`, and ordered LIFO `Group`. `event/inmem.Dispatcher` implements
+  `lifecycle.Service` and `event/outbox.Outbox` implements `lifecycle.Runner`
+  (`Close` replaced by `Shutdown`).
+- Added: `observe` (go-jimu/components#101) — zero-SDK `Carrier`/`Propagator`
+  (structurally compatible with OpenTelemetry `TextMapCarrier`), semantic
+  `Observer` (`Start -> end`), and canonical `Attr*` keys. Integrated across
+  `event/inmem`, `event/outbox` (`WithPropagator`/`WithObserver`, replacing
+  `WithTrace`), `message` (`WithTrace`/`Propagating`/`Observing`), and `task`
+  (`WithTrace`/`Propagating`/`Observing`).
+- Added: single-type-parameter generic handler adapters and one-step binding
+  (go-jimu/components#99): `event.NewHandler[E]`, `outbox.NewHandler[E]` /
+  `outbox.Subscribe[E]` (plus `outbox.Middleware`/`Chain` and idempotent
+  same-type `Registry.Register`), `message.NewHandler[P]` / `message.Bind[P]`
+  (with `WithKind` and `WithMiddleware`), and `task.RegisterSchema[T]` /
+  `task.NewHandler[T]` / `task.Bind[T]`.
+- Added: transactional consumer inbox and write-endpoint idempotency
+  (go-jimu/components#100):
+  - `message/inbox` (+ `inboxtest` in-memory store and `TestStore` conformance
+    suite) for atomic `(consumer, message_id)` deduplication inside local
+    transactions and `message.Middleware`.
+  - `idempotency` (+ `idempotencytest` in-memory store and `TestStore`
+    conformance suite) for lease-fenced `in_progress` → `completed` response
+    snapshots, SHA-256 request fingerprints, and `transaction.ErrOutcomeUnknown`
+    recovery (`Execute`, `ExecuteInTx`, `Do[Res]`, `DoInTx[Res]`).
+- Docs: refreshed `README.md`, `AGENTS.md`, `task/README.md`, and package
+  `doc.go` contracts to reflect the unified v1.0 layout and conventions.
+
 ## v0.12.14
 
 - Fixed: a starting outbox Relay put back to pending the failed records of
