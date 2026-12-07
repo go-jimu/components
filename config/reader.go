@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
 )
 
 type reader struct {
@@ -61,13 +61,13 @@ func (r *reader) mergeInto(merged map[string]interface{}, kvs []*KeyValue) error
 		next := make(map[string]interface{})
 		if err := r.opts.decoder(kv, next); err != nil {
 			slog.Error("failed to decode configurations",
-				slog.String("key", kv.Key), slog.String("value", string(kv.Value)), sloghelper.Error(err))
+				slog.String("key", kv.Key), slog.String("value", string(kv.Value)), logging.Error(err))
 			return err
 		}
 		if err := r.opts.merge(&merged, convertMap(next)); err != nil {
 			slog.Error(
 				"failed to merge configurations",
-				slog.String("key", kv.Key), slog.String("value", string(kv.Value)), sloghelper.Error(err))
+				slog.String("key", kv.Key), slog.String("value", string(kv.Value)), logging.Error(err))
 			return err
 		}
 	}

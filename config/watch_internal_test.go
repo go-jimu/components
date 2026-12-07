@@ -49,8 +49,8 @@ func TestWatchBacksOffAndStopsOnClose(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	if calls := w.callTimes(); len(calls) > 1 {
-		if gap := calls[1].Sub(calls[0]); gap < watchRetryInitial {
-			t.Fatalf("Next retried after %v, want at least %v", gap, watchRetryInitial)
+		if gap := calls[1].Sub(calls[0]); gap < watchRetryInitial/2 {
+			t.Fatalf("Next retried after %v, want at least %v", gap, watchRetryInitial/2)
 		}
 	}
 	if err := c.Close(); err != nil {
@@ -63,15 +63,13 @@ func TestWatchBacksOffAndStopsOnClose(t *testing.T) {
 	}
 }
 
-func TestNextWatchRetryDelay(t *testing.T) {
-	d := watchRetryInitial
-	for range 10 {
-		d = nextWatchRetryDelay(d)
+func TestWatchRetryBackoffBounds(t *testing.T) {
+	first := watchRetryBackoff.Next(1)
+	if first < watchRetryInitial/2 || first > watchRetryInitial {
+		t.Fatalf("attempt 1 delay = %v, want in [%v, %v]", first, watchRetryInitial/2, watchRetryInitial)
 	}
-	if d != watchRetryCap {
-		t.Fatalf("delay = %v, want capped at %v", d, watchRetryCap)
-	}
-	if got := nextWatchRetryDelay(watchRetryInitial); got != 2*watchRetryInitial {
-		t.Fatalf("delay after min = %v, want %v", got, 2*watchRetryInitial)
+	capped := watchRetryBackoff.Next(20)
+	if capped < watchRetryCap/2 || capped > watchRetryCap {
+		t.Fatalf("attempt 20 delay = %v, want in [%v, %v]", capped, watchRetryCap/2, watchRetryCap)
 	}
 }

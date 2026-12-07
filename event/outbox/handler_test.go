@@ -1,0 +1,165 @@
+package outbox_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jimu/components/event"
+	"github.com/go-jimu/components/event/outbox"
+	"github.com/go-jimu/components/event/outbox/outboxtest"
+	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/retry"
+	"github.com/go-jimu/components/transaction"
+	"github.com/go-jimu/components/transaction/transactiontest"
+)
+
+type conflictingOrderPaid struct {
+	ID string `json:"id"`
+}
+
+func (conflictingOrderPaid) Kind() event.Kind { return "order.paid" }
+
+func TestRegisterIdempotentSameTypeAndRejectsConflict(t *testing.T) {
+	reg := outbox.NewRegistry()
+	if err := outbox.Register[OrderPaid](reg); err != nil {
+		t.Fatalf("first Register: %v", err)
+	}
+	if err := outbox.Register[OrderPaid](reg); err != nil {
+		t.Fatalf("repeat Register same type: %v", err)
+	}
+	if err := outbox.Register[conflictingOrderPaid](reg); !errors.Is(err, outbox.ErrDuplicateKind) {
+		t.Fatalf("Register conflicting type = %v, want ErrDuplicateKind", err)
+	}
+}
+
+func TestTypedNewHandlerAndOneStepSubscribe(t *testing.T) {
+	driver := &transactiontest.Driver{}
+	manager, err := transaction.NewManager(driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := outbox.NewRegistry()
+	store := &outboxtest.Store{Manager: manager}
+
+	var mu sync.Mutex
+	var outcomes []observe.Outcome
+	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+		return ctx, func(res observe.Result) {
+			mu.Lock()
+			outcomes = append(outcomes, res.Outcome)
+			mu.Unlock()
+		}
+	})
+
+	ob, err := outbox.New(store, reg,
+		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		outbox.WithPollInterval(5*time.Millisecond),
+		outbox.WithBackoff(retry.Constant(time.Millisecond, retry.JitterNone)),
+		outbox.WithObserver(obs),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mwCalls []string
+	mw := func(next outbox.HandleFunc) outbox.HandleFunc {
+		return func(ctx context.Context, e event.Event) error {
+			mu.Lock()
+			mwCalls = append(mwCalls, string(e.Kind()))
+			mu.Unlock()
+			return next(ctx, e)
+		}
+	}
+
+	gotA := make(chan string, 1)
+	gotB := make(chan string, 1)
+	// Two separate handlers both one-step subscribe to OrderPaid without pre-registering.
+	if err := outbox.Subscribe(ob, "handler-a", func(_ context.Context, e OrderPaid) error {
+		gotA <- e.OrderID
+		return nil
+	}, outbox.WithMiddleware(mw)); err != nil {
+		t.Fatalf("Subscribe handler-a: %v", err)
+	}
+	if err := outbox.Subscribe(ob, "handler-b", func(_ context.Context, e OrderPaid) error {
+		gotB <- e.OrderID
+		return nil
+	}); err != nil {
+		t.Fatalf("Subscribe handler-b: %v", err)
+	}
+	// Subscribing a conflicting Go type with the same Kind fails immediately.
+	if err := outbox.Subscribe(ob, "handler-conflict", func(_ context.Context, _ conflictingOrderPaid) error {
+		return nil
+	}); !errors.Is(err, outbox.ErrDuplicateKind) {
+		t.Fatalf("Subscribe conflicting type = %v, want ErrDuplicateKind", err)
+	}
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- ob.Run(context.Background()) }()
+	t.Cleanup(func() {
+		if err := ob.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-runDone; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+
+	err = manager.Within(context.Background(), func(ctx context.Context) error {
+		return ob.Dispatch(ctx, OrderPaid{OrderID: "ord-99"})
+	})
+	if err != nil {
+		t.Fatalf("Within: %v", err)
+	}
+
+	select {
+	case id := <-gotA:
+		if id != "ord-99" {
+			t.Fatalf("handler-a got %q", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for handler-a")
+	}
+	select {
+	case id := <-gotB:
+		if id != "ord-99" {
+			t.Fatalf("handler-b got %q", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for handler-b")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(mwCalls) != 1 || mwCalls[0] != "order.paid" {
+		t.Fatalf("middleware calls = %v, want [order.paid]", mwCalls)
+	}
+	if len(outcomes) < 2 {
+		t.Fatalf("observer outcomes = %v, want at least 2", outcomes)
+	}
+}
+
+func TestNewHandlerValidationAndTypeMismatch(t *testing.T) {
+	if _, err := outbox.NewHandler("", func(context.Context, OrderPaid) error { return nil }); !errors.Is(err, outbox.ErrInvalidHandler) {
+		t.Fatalf("empty name = %v, want ErrInvalidHandler", err)
+	}
+	if _, err := outbox.NewHandler[OrderPaid]("h", nil); !errors.Is(err, outbox.ErrInvalidHandler) {
+		t.Fatalf("nil fn = %v, want ErrInvalidHandler", err)
+	}
+	if _, err := outbox.NewHandler("h", func(context.Context, pointerValidated) error { return nil }); !errors.Is(err, outbox.ErrInvalidEvent) {
+		t.Fatalf("pointer-only Validate = %v, want ErrInvalidEvent", err)
+	}
+	h, err := outbox.NewHandler("h", func(context.Context, OrderPaid) error { return nil })
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	// Passing wrong concrete Go type returns ErrPermanent (unified with retry.ErrPermanent).
+	err = h.Handle(context.Background(), conflictingOrderPaid{ID: "x"})
+	if !errors.Is(err, outbox.ErrPermanent) || !errors.Is(err, retry.ErrPermanent) {
+		t.Fatalf("mismatch err = %v, want ErrPermanent", err)
+	}
+}

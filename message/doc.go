@@ -1,0 +1,117 @@
+// Package message provides protobuf-first integration messages for direct,
+// non-transactional communication across bounded contexts or services. Domain
+// facts inside one bounded context belong in github.com/go-jimu/components/event.
+//
+// Application code depends on this package only: it publishes through
+// Publisher and subscribes Handler values through Subscriber. A provider
+// adapter, such as github.com/go-jimu/contrib/message/kafka, implements those
+// interfaces and lifecycle.Runner and is imported in runtime composition only.
+// For transactional consumer deduplication, see
+// github.com/go-jimu/components/message/inbox.
+//
+// Read by task:
+//   - Publishing a message: "Kind", "Publishing".
+//   - Writing a handler: "Kind", "Handlers", "Middleware", "Failures".
+//   - Composing a consumer: "Consuming".
+//   - Writing a provider adapter: "Providers", "Failures".
+//
+// # Kind
+//
+// Kind is the semantic contract that routes a message to its handlers and
+// names its payload type. For protobuf payloads, derive it with KindOf, which
+// returns the payload's protobuf full name, such as
+// "user.integration.v1.UserRegisteredV1". Use the same KindOf call on every
+// side: when constructing the message, when registering the payload factory,
+// and in Handler.Listening. Version a contract by versioning the protobuf
+// package or message name, which changes the Kind with it.
+//
+// Write a Kind by hand only when it must name something other than one
+// generated message type: a payload type shared by several facts, such as a
+// well-known wrapper type, or a name fixed by an existing external contract.
+// Declare that Kind once as a constant and use the constant on every side.
+//
+// # Publishing
+//
+// Build the message at the publication boundary and publish it, optionally
+// carrying trace headers with WithTrace:
+//
+//	payload := &userv1.UserRegisteredV1{UserId: user.ID}
+//	msg, err := message.New(message.KindOf(payload), payload,
+//		message.WithKey(user.ID),
+//		message.WithTrace(ctx, propagator))
+//	if err != nil {
+//		return err
+//	}
+//	return publisher.Publish(ctx, msg)
+//
+// # Consuming
+//
+// Compose a consumer in this order, before it starts consuming:
+//
+//  1. Build a PayloadRegistry and pass it to the provider as its
+//     PayloadResolver, for example kafka.WithPayloadResolver.
+//  2. Bind single-type handlers with Bind[P] (which registers the payload
+//     factory and subscribes the typed handler in one step), or register
+//     factories manually with PayloadRegistry.Register and subscribe
+//     multi-kind handlers with Subscriber.Subscribe.
+//  3. Run the provider via github.com/go-jimu/components/lifecycle.
+//
+// # Handlers
+//
+// Choose how to implement a handler by cardinality:
+//   - Single-message handlers: prefer Bind[P] or NewHandler[P], which derive
+//     Kind via KindOf (overridable with WithKind), validate the protobuf
+//     pointer type at construction, and reject unexpected payload types with
+//     ErrPermanent.
+//   - Multi-message handlers (such as forwarders or generic middleware
+//     adapters): implement Handler directly and type-assert msg.Payload().
+//
+// Handle returns nil when the message is fully handled, and the provider marks
+// delivery complete. Return a non-nil error only when the provider should
+// apply its failure policy, such as retry or dead-letter. Providers may
+// deliver a message more than once, so make handlers idempotent, for example
+// with message/inbox keyed by Message.ID.
+//
+// # Middleware
+//
+// Chain wraps a Handler's Handle with Middleware, for logging (Logging),
+// observation hooks (Observing), trace extraction (Propagating), or inbox
+// deduplication (message/inbox.Inbox.Middleware), and keeps its Listening:
+//
+//	subscriber.Subscribe(message.Chain(handler,
+//		message.Propagating(prop),
+//		message.Observing(obs),
+//		message.Logging(logger)))
+//
+// # Failures
+//
+// Failures come in two layers:
+//
+//   - Handler.Handle returns a message-level failure for one delivered
+//     message. Each provider documents its failure policy for these: retry,
+//     dead-letter, drop, or record.
+//   - Runtime-level failures surface from lifecycle.Runner.Run so an outer
+//     supervisor can shut the process down cleanly.
+//
+// A message-level failure that matches ErrPermanent (aliased to
+// retry.ErrPermanent) is one retrying cannot fix, such as a payload that
+// breaks its published contract. A handler marks it by wrapping ErrPermanent,
+// as in fmt.Errorf("%w: email is required", message.ErrPermanent), and stays
+// free of provider packages. A provider's default failure policy does not
+// retry it.
+//
+// # Providers
+//
+// A provider adapter:
+//   - maps Kind, ID, OccurredAt, Key, and Headers onto its broker envelope,
+//     such as a topic and record headers;
+//   - owns the broker runtime and implements lifecycle.Runner (Run/Shutdown);
+//   - decodes each payload into the target its PayloadResolver returns, then
+//     routes the message, usually through a Router, which also implements
+//     Subscriber;
+//   - does not retry a Handle error that matches ErrPermanent under its
+//     default failure policy;
+//   - applies its failure policy to a Handle error and logs the failure at the
+//     level that policy implies, such as Warn for a retry and Error for a lost
+//     message; Logging records it at Debug only.
+package message
