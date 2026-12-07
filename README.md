@@ -1,61 +1,141 @@
-# components
+# go-jimu/components
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/go-jimu/components)](https://goreportcard.com/report/github.com/go-jimu/components) 
+[![Go Report Card](https://goreportcard.com/badge/github.com/go-jimu/components)](https://goreportcard.com/report/github.com/go-jimu/components)
 [![codecov](https://codecov.io/gh/go-jimu/components/branch/master/graph/badge.svg?token=MF9UZOAMUN)](https://codecov.io/gh/go-jimu/components)
 [![Go Reference](https://pkg.go.dev/badge/github.com/go-jimu/components.svg)](https://pkg.go.dev/github.com/go-jimu/components)
 [![CI](https://github.com/go-jimu/components/actions/workflows/ci.yml/badge.svg)](https://github.com/go-jimu/components/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-This module is a provider-neutral Go component library. Import subpackages
-directly; the root package has no runtime API.
+Provider-neutral Go contracts and runtime primitives for reliable backend services. Application and domain code import only this module; concrete databases, brokers, telemetry SDKs, and DI wiring live outside in [`go-jimu/contrib`](https://github.com/go-jimu/contrib) and [`go-jimu/template`](https://github.com/go-jimu/template).
 
-Dependencies flow strictly downward (`L2 → L1 → L0`), enforced by
-`architecture_test.go`. L0 packages depend only on the Go standard library; no
-package imports telemetry, database, broker, or DI SDKs. See
-[`docs/architecture.md`](docs/architecture.md) for the full architecture and
-contract overview.
+## Why go-jimu/components
 
-## Package map
+- **Contracts over frameworks** — Small, orthogonal Go primitives with zero lock-in to any DI container, ORM, broker, HTTP/RPC framework, or telemetry SDK.
+- **Machine-enforced layering** — Dependencies flow strictly downward (`L2 → L1 → L0`) with a pure-stdlib L0 kernel, verified by [`architecture_test.go`](architecture_test.go) on every test run.
+- **Explicit failure semantics** — Separates retryable conflicts (`transaction.ErrConflict`), permanent errors (`retry.ErrPermanent`), and unknown commit outcomes (`transaction.ErrOutcomeUnknown`).
+- **Executable store contracts** — `event/outbox`, `message/inbox`, and `idempotency` each ship a `<pkg>test` in-memory store and a `TestStore` conformance suite for verifying real database adapters.
 
-### Layer 0 — Pure stdlib primitives & domain contracts
+## Install
 
-| Need | Package | Notes |
+Requires **Go 1.26+**.
+
+```sh
+go get github.com/go-jimu/components
+```
+
+Import subpackages directly — the root package has no runtime API.
+
+## Quick Start
+
+### Transactional write with idempotency and outbox
+
+Protect a write use case against client retries and `transaction.ErrOutcomeUnknown`, while recording domain events in the same local transaction:
+
+```go
+fp, err := idempotency.Fingerprint(cmd)
+if err != nil {
+	return OrderResult{}, err
+}
+
+res, replayed, err := idempotency.DoWithin(ctx, guard, tx, "order.create", reqKey, fp,
+	func(txCtx context.Context) (OrderResult, error) {
+		if err := repo.Save(txCtx, order); err != nil {
+			return OrderResult{}, err
+		}
+		if err := dispatcher.DispatchAll(txCtx, order.Events.Drain()); err != nil {
+			return OrderResult{}, err
+		}
+		return OrderResult{ID: order.ID}, nil
+	},
+)
+```
+
+### Typed consumer with transactional inbox and managed lifecycle
+
+Bind a protobuf handler in one step with trace extraction, observation hooks, and transactional deduplication, then supervise background runners with LIFO graceful shutdown:
+
+```go
+err := message.Bind(registry, subscriber,
+	func(ctx context.Context, msg message.Message, p *orderv1.OrderCreatedV1) error {
+		return billingRepo.RecordInvoice(ctx, p.GetOrderId())
+	},
+	message.WithMiddleware(
+		message.Propagating(propagator),
+		message.Observing(observer),
+		inboxGuard.Middleware("billing.invoice"),
+	),
+)
+
+group := lifecycle.NewGroup(lifecycle.WithShutdownTimeout(30 * time.Second))
+_ = group.AddRunner("outbox-relay", ob)
+_ = group.AddRunner("inbox-purge", inboxGuard)
+_ = group.Run(ctx) // starts in order; drains in reverse (LIFO) on shutdown
+```
+
+## Architecture & Package Map
+
+```text
+L2  Async & Reliability   event/inmem · event/outbox · message · message/inbox · idempotency · task
+        │
+L1  Foundation Runtime    logging · config/* · encoding/{json,proto,toml,yaml}
+        │
+L0  Pure-Stdlib Kernel    lifecycle · retry · observe · transaction · event · fsm · validation · encoding
+```
+
+See [`docs/architecture.md`](docs/architecture.md) for full layering rules, invariants, and cross-package vocabulary.
+
+### Layer 0 — Pure stdlib kernel & domain primitives
+
+| Package | Purpose | Highlights |
 |---|---|---|
-| Uniform background startup, two-phase shutdown, and fatal escalation | `github.com/go-jimu/components/lifecycle` | `Service`, `Runner`, reusable `Gate`, `Adapt`, and LIFO `Group`. |
-| Backoff with jitter and predicate-driven conditional retry | `github.com/go-jimu/components/retry` | Pure `Backoff` calculators (`Exponential`, `Constant`, Full/Equal/None jitter), `Do`/`DoValue`, and shared `ErrPermanent`. |
-| Zero-SDK trace propagation and semantic observation hooks | `github.com/go-jimu/components/observe` | `Carrier`/`Propagator`, `Observer` (`Start -> end`), and canonical `Attr*` keys. |
-| Run a use case in one local transaction | `github.com/go-jimu/components/transaction` | One `Manager` per database carries the transaction in ctx; `transaction/transactiontest` provides an in-memory driver. |
-| Same bounded-context domain event contracts | `github.com/go-jimu/components/event` | `Event`, `Kind`, `Events`, `Dispatcher`, `Handler`, and `NewHandler[E]`. |
-| Model polymorphic states | `github.com/go-jimu/components/fsm` | State polymorphism; behavior first, transition second. Walkthrough in [`fsm/README.md`](fsm/README.md). |
-| Notification/specification validation helpers | `github.com/go-jimu/components/validation` | Specification combinators and error notification collection. |
-| Codec registry contract | `github.com/go-jimu/components/encoding` | Blank import `encoding/json`, `encoding/yaml`, `encoding/toml`, or `encoding/proto` to register built-in codecs. |
+| [`lifecycle`](lifecycle) | Startup, graceful shutdown, fatal escalation | `Service`, `Runner`, two-phase `Gate`, `Adapt`, LIFO `Group` |
+| [`retry`](retry) | Backoff with jitter & conditional retry | `Exponential` / `Constant` backoff (Full/Equal/None jitter), `Do`/`DoValue`, shared `ErrPermanent` |
+| [`observe`](observe) | Zero-SDK propagation & observation hooks | `Carrier`/`Propagator` (OTel `TextMapCarrier`-compatible), `Observer`, `Start`/`Inject`/`Extract`, `Attr*` |
+| [`transaction`](transaction) | Local transaction boundary | `Manager.Within`/`WithinOrJoin`, hooks, tx-scoped `Value`, [`transactiontest`](transaction/transactiontest) |
+| [`event`](event) | Same-context domain event contracts | `Event`, `Kind`, `Events`, `Dispatcher`, `Handler`, `NewHandler[E]` |
+| [`fsm`](fsm) | Polymorphic finite state machine | Behavior-first state transitions ([walkthrough](fsm/README.md)) |
+| [`validation`](validation) | Specification & notification helpers | Composable predicates and collected `ErrChain` |
+| [`encoding`](encoding) | Codec registry contract | Format-neutral `Codec` registry ([walkthrough](encoding/README.md)) |
 
 ### Layer 1 — Foundation runtime
 
-| Need | Package | Notes |
+| Package | Purpose | Highlights |
 |---|---|---|
-| `log/slog` helpers and conventions | `github.com/go-jimu/components/logging` | Logger construction (`New`), ctx storage, `oops` error rendering (`Error`), and handler hooks. |
-| Load, merge, watch, and scan configuration | `github.com/go-jimu/components/config` | Application code starts at `config/loader`. See [`config/README.md`](config/README.md). |
-| Built-in codec implementations | `github.com/go-jimu/components/encoding/{json,proto,toml,yaml}` | Register codecs with `encoding`. |
+| [`logging`](logging) | `log/slog` helpers & conventions | `New`, ctx storage, `oops` error rendering (`Error`), handler hooks |
+| [`config`](config) | Layered config loading & hot reload | Merge, `${ENV:default}` placeholders, watch, typed `Scan` ([walkthrough](config/README.md)) |
+| [`encoding/{json,proto,toml,yaml}`](encoding) | Built-in codecs | Explicit blank-import codec registration |
 
 ### Layer 2 — Async collaboration & transactional reliability
 
-| Need | Package | Notes |
+| Package | Purpose | Highlights |
 |---|---|---|
-| In-memory best-effort domain event dispatch | `github.com/go-jimu/components/event/inmem` | Worker pool ordered per key; implements `lifecycle.Service`. |
-| Must-run domain event handlers (transactional outbox) | `github.com/go-jimu/components/event/outbox` | Records events in the use case's transaction and runs them after commit via `lifecycle.Runner`. `outboxtest` provides an in-memory store and conformance suite. |
-| Cross-boundary integration messages | `github.com/go-jimu/components/message` | Protobuf-first message DTOs, `NewHandler[P]`/`Bind[P]`, routing, and middleware. |
-| Transactional consumer deduplication (inbox) | `github.com/go-jimu/components/message/inbox` | Atomically deduplicates `(consumer, message_id)` inside the consumer's local transaction. `inboxtest` provides an in-memory store and conformance suite. |
-| Write-endpoint idempotency state machine | `github.com/go-jimu/components/idempotency` | Lease-fenced `in_progress` → `completed` snapshots, request fingerprints, and `transaction.ErrOutcomeUnknown` safety. `idempotencytest` provides an in-memory store and conformance suite. |
-| Provider-neutral background task contracts | `github.com/go-jimu/components/task` | Task envelopes, typed handlers (`NewHandler[T]`/`Bind[T]`), routing, schedules, and middleware. Walkthrough in [`task/README.md`](task/README.md). |
+| [`event/inmem`](event/inmem) | Best-effort in-process event dispatch | Per-key ordered worker pool implementing `lifecycle.Service` |
+| [`event/outbox`](event/outbox) | Transactional outbox & relay | Atomic dispatch with aggregate writes, `Subscribe[E]`, `MarkDone`, [`outboxtest`](event/outbox/outboxtest) |
+| [`message`](message) | Cross-boundary integration messages | Protobuf-first DTOs, `NewHandler[P]`/`Bind[P]`, `Router`, middleware |
+| [`message/inbox`](message/inbox) | Transactional consumer deduplication | `Within`/`JoinTx`/`Middleware`, retention purge, [`inboxtest`](message/inbox/inboxtest) |
+| [`idempotency`](idempotency) | Write-endpoint idempotency guard | Lease-fenced snapshots, SHA-256 `Fingerprint`, `Do`/`DoWithin`, [`idempotencytest`](idempotency/idempotencytest) |
+| [`task`](task) | Provider-neutral background tasks | `NewHandler[T]`/`Bind[T]`, `SchemaRegistry`, `Periodic`, middleware ([walkthrough](task/README.md)) |
 
-Each package's `doc.go` states its contract, and `example_test.go` shows the
-usage shape. `CHANGELOG.md` lists the changes of each release.
+## Ecosystem
 
-## Verification
+| Repository | Role |
+|---|---|
+| [`go-jimu/components`](https://github.com/go-jimu/components) | Provider-neutral contracts and runtime primitives (this repo) |
+| [`go-jimu/contrib`](https://github.com/go-jimu/contrib) | Independent technology adapters (xorm, Kafka, asynq, etcd, Nacos, Apollo, Kubernetes) |
+| [`go-jimu/template`](https://github.com/go-jimu/template) | Executable DDD reference service wiring `components` and `contrib` together |
 
-Run the repository test suite and linter with:
+## Documentation & Verification
+
+Each package documents its full contract in `doc.go` (`go doc github.com/go-jimu/components/<pkg>`) and runnable usage in `example_test.go`. Release history lives in [`CHANGELOG.md`](CHANGELOG.md).
+
+Run tests, benchmarks, and linter locally:
 
 ```sh
 make test
+make benchmark extend=-benchtime=1x
 make lint
 ```
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
