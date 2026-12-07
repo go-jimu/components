@@ -2,7 +2,7 @@ package yaml
 
 import (
 	"github.com/go-jimu/components/encoding"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 type yamlCodec struct {
