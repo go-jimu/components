@@ -10,8 +10,9 @@ var (
 	// component is already active.
 	ErrAlreadyRunning = errors.New("lifecycle: already running")
 
-	// ErrStopped reports that Start or Run was called after Shutdown already
-	// ran.
+	// ErrStopped reports that Start or Gate.Begin was called after Shutdown
+	// already ran. Runner.Run implementations typically treat ErrStopped from
+	// Gate.Begin as a clean no-op and return nil.
 	ErrStopped = errors.New("lifecycle: already stopped")
 
 	// ErrNilRunner reports that Adapt or Group.AddRunner received a nil

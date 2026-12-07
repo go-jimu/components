@@ -144,6 +144,10 @@ func checkImport(pkg string, pkgLayer layer, imported string) string {
 		return "root package must have no runtime imports"
 	}
 
+	if imported == modulePath {
+		return "must not import root package"
+	}
+
 	if target, internal := strings.CutPrefix(imported, modulePath+"/"); internal {
 		targetLayer, ok := packageLayers[target]
 		if !ok {
@@ -181,4 +185,13 @@ func checkImport(pkg string, pkgLayer layer, imported string) string {
 func isStdlib(importPath string) bool {
 	first, _, _ := strings.Cut(importPath, "/")
 	return !strings.Contains(first, ".")
+}
+
+func TestCheckImportRejectsRootPackage(t *testing.T) {
+	if reason := checkImport("logging", layerL1, modulePath); reason == "" {
+		t.Fatalf("checkImport allowed L1 package to import root module %q", modulePath)
+	}
+	if reason := checkImport("task", layerL2, modulePath); reason == "" {
+		t.Fatalf("checkImport allowed L2 package to import root module %q", modulePath)
+	}
 }

@@ -60,7 +60,7 @@ var _ slog.Handler = (*Handler)(nil)
 // with a copy of its HandleFuncs, so opts do not change hdl.
 func NewHandler(hdl slog.Handler, opts ...HandlerOption) slog.Handler {
 	nh := &Handler{handler: hdl}
-	if ch, ok := hdl.(*Handler); ok {
+	if ch, ok := hdl.(*Handler); ok && ch != nil {
 		nh.handler = ch.handler
 		nh.hooks = newHooks(ch.hooks.load())
 	} else {

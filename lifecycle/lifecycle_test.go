@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -471,5 +472,194 @@ func TestGroupShutdownUnblocksGroupRunAndRejectsLateAdd(t *testing.T) {
 
 	if err := g.Add("after-stop", &recordingService{}); !errors.Is(err, lifecycle.ErrStopped) {
 		t.Fatalf("Add after stop = %v, want ErrStopped", err)
+	}
+}
+
+func TestGroupRunDoesNotDeadlockWhenChildStartReturnsErrStopped(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	g := lifecycle.NewGroup()
+	_ = g.Add("ok", &recordingService{name: "ok", mu: &mu, events: &events})
+	_ = g.Add("already-stopped", &recordingService{name: "already-stopped", mu: &mu, events: &events, startErr: lifecycle.ErrStopped})
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- g.Run(context.Background()) }()
+
+	select {
+	case err := <-runDone:
+		if !errors.Is(err, lifecycle.ErrStopped) {
+			t.Fatalf("Group.Run err = %v, want wrapped ErrStopped", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Group.Run deadlocked when child Service.Start returned ErrStopped")
+	}
+}
+
+func TestGroupShutdownTimeoutDuringStartCancelsAndDrainsLateStarter(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	stopped := make(chan struct{})
+	var startCtxCanceled atomic.Bool
+
+	svc := &lateStartService{
+		onStart: func(ctx context.Context) error {
+			close(entered)
+			<-release
+			startCtxCanceled.Store(ctx.Err() != nil)
+			return nil
+		},
+		onShutdown: func(context.Context) error {
+			close(stopped)
+			return nil
+		},
+	}
+
+	g := lifecycle.NewGroup(lifecycle.WithShutdownTimeout(time.Second))
+	_ = g.Add("slow-start", svc)
+
+	startDone := make(chan error, 1)
+	go func() { startDone <- g.Start(context.Background()) }()
+	<-entered
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	shutdownErr := g.Shutdown(shortCtx)
+	if !errors.Is(shutdownErr, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown(shortCtx) = %v, want context.DeadlineExceeded", shutdownErr)
+	}
+
+	// Unblock Start after Shutdown already timed out and finished.
+	close(release)
+	if err := <-startDone; !errors.Is(err, lifecycle.ErrStopped) {
+		t.Fatalf("Start = %v, want ErrStopped", err)
+	}
+	if !startCtxCanceled.Load() {
+		t.Fatal("Start ctx was not canceled when Shutdown arrived")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("late-starting service was leaked and never shut down")
+	}
+}
+
+type lateStartService struct {
+	onStart    func(context.Context) error
+	onShutdown func(context.Context) error
+}
+
+func (s *lateStartService) Start(ctx context.Context) error    { return s.onStart(ctx) }
+func (s *lateStartService) Shutdown(ctx context.Context) error { return s.onShutdown(ctx) }
+
+func TestGroupStartRollbackBlocksConcurrentShutdown(t *testing.T) {
+	rbEntered := make(chan struct{})
+	rbRelease := make(chan struct{})
+
+	svc1 := &lateStartService{
+		onStart: func(context.Context) error { return nil },
+		onShutdown: func(context.Context) error {
+			close(rbEntered)
+			<-rbRelease
+			return nil
+		},
+	}
+	startBoom := errors.New("svc2 failed")
+	svc2 := &lateStartService{
+		onStart:    func(context.Context) error { return startBoom },
+		onShutdown: func(context.Context) error { return nil },
+	}
+
+	g := lifecycle.NewGroup(lifecycle.WithShutdownTimeout(time.Second))
+	_ = g.Add("svc1", svc1)
+	_ = g.Add("svc2", svc2)
+
+	startDone := make(chan error, 1)
+	go func() { startDone <- g.Start(context.Background()) }()
+	<-rbEntered
+
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- g.Shutdown(context.Background()) }()
+
+	select {
+	case err := <-shutdownDone:
+		t.Fatalf("Shutdown returned early (%v) while startup rollback was still in progress", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(rbRelease)
+	if err := <-startDone; !errors.Is(err, startBoom) {
+		t.Fatalf("Start = %v, want startBoom", err)
+	}
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("Shutdown = %v, want nil", err)
+	}
+}
+
+func TestGroupRunPreservesFatalErrorWhenOnFatalCallsShutdown(t *testing.T) {
+	fatalErr := errors.New("consumer fatal")
+	var g *lifecycle.Group
+	g = lifecycle.NewGroup(
+		lifecycle.WithShutdownTimeout(time.Second),
+		lifecycle.WithGroupOnFatal(func(string, error) {
+			_ = g.Shutdown(context.Background())
+		}),
+	)
+	_ = g.AddRunner("worker", &fakeRunner{
+		onRun: func(context.Context, context.Context) error {
+			time.Sleep(10 * time.Millisecond)
+			return fatalErr
+		},
+	})
+
+	err := g.Run(context.Background())
+	if !errors.Is(err, fatalErr) {
+		t.Fatalf("Group.Run = %v, want fatalErr", err)
+	}
+}
+
+func TestShutdownWithExpiredCtxAfterDoneReturnsNilDeterministically(t *testing.T) {
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Gate
+	var gate lifecycle.Gate
+	_, _, done, err := gate.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	for range 50 {
+		if err := gate.Shutdown(canceledCtx); err != nil {
+			t.Fatalf("Gate.Shutdown(canceledCtx) after done = %v, want nil", err)
+		}
+	}
+
+	// Adapt
+	r := &fakeRunner{}
+	svc := lifecycle.Adapt("r", r)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if err := svc.Shutdown(canceledCtx); err != nil {
+			t.Fatalf("Adapt.Shutdown(canceledCtx) after stop = %v, want nil", err)
+		}
+	}
+
+	// Group
+	g := lifecycle.NewGroup()
+	if err := g.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if err := g.Shutdown(canceledCtx); err != nil {
+			t.Fatalf("Group.Shutdown(canceledCtx) after stop = %v, want nil", err)
+		}
 	}
 }

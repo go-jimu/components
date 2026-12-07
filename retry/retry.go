@@ -219,8 +219,11 @@ func DoValue[T any](ctx context.Context, fn func(context.Context) (T, error), op
 }
 
 func joinContextErr(ctxErr, lastErr error) error {
-	if lastErr == nil || errors.Is(lastErr, ctxErr) {
+	if lastErr == nil {
 		return ctxErr
+	}
+	if errors.Is(lastErr, ctxErr) {
+		return lastErr
 	}
 	return errors.Join(ctxErr, lastErr)
 }

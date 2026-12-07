@@ -84,6 +84,11 @@ func (g *Gate) Shutdown(ctx context.Context) error {
 		select {
 		case <-doneCh:
 			return nil
+		default:
+		}
+		select {
+		case <-doneCh:
+			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -94,6 +99,11 @@ func (g *Gate) Shutdown(ctx context.Context) error {
 	g.mu.Unlock()
 
 	stopCancel()
+	select {
+	case <-doneCh:
+		return nil
+	default:
+	}
 	select {
 	case <-doneCh:
 		return nil

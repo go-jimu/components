@@ -307,3 +307,21 @@ func TestDoUnlimitedAttemptsAndJoinsRootCauseOnTimeout(t *testing.T) {
 		t.Fatalf("attempts = %d, want >= 2", attempts)
 	}
 }
+
+func TestDoPreservesWrappedContextErrMessage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	wrappedErr := errors.Join(errors.New("upstream db call aborted"), context.Canceled)
+	err := retry.Do(ctx, func(context.Context) error {
+		cancel()
+		return wrappedErr
+	},
+		retry.WithMaxAttempts(3),
+		retry.WithErrors(context.Canceled),
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !errors.Is(err, wrappedErr) {
+		t.Fatalf("err = %v, want wrapped diagnostic message preserved (%v)", err, wrappedErr)
+	}
+}

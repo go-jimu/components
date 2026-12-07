@@ -12,13 +12,18 @@ import (
 )
 
 func TestNew(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
 	var called int32
 	ctx := context.WithValue(context.Background(), testCtxKey("foobar"), "helloworld")
 
 	logger := logging.New(logging.Options{Output: "console", Level: "debug"})
 	logging.Apply(logging.WithHandleFunc(func(ctx context.Context, r *slog.Record) {
-		r.AddAttrs(slog.String("value", ctx.Value(testCtxKey("foobar")).(string)))
-		atomic.AddInt32(&called, 1)
+		if val, ok := ctx.Value(testCtxKey("foobar")).(string); ok {
+			r.AddAttrs(slog.String("value", val))
+			atomic.AddInt32(&called, 1)
+		}
 	}))
 	logger = logger.With(slog.String("sub_logger", "true"))
 	ctx = logging.NewContext(ctx, logger)
@@ -30,7 +35,10 @@ func TestNew(t *testing.T) {
 	}
 }
 
-func TestLogError(_ *testing.T) {
+func TestLogError(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
 	fn := func() error {
 		return oops.Wrap(errors.New("unknown error"))
 	}

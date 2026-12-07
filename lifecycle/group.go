@@ -73,6 +73,13 @@ func (a *adaptedRunner) Start(ctx context.Context) error {
 		}
 	}
 
+	runCtx := context.Background()
+	if a.cfg.runContext != nil {
+		if provided := a.cfg.runContext(); provided != nil {
+			runCtx = provided
+		}
+	}
+
 	a.mu.Lock()
 	if a.stopped {
 		a.mu.Unlock()
@@ -86,13 +93,6 @@ func (a *adaptedRunner) Start(ctx context.Context) error {
 	done := make(chan struct{})
 	a.done = done
 	a.mu.Unlock()
-
-	runCtx := context.Background()
-	if a.cfg.runContext != nil {
-		if provided := a.cfg.runContext(); provided != nil {
-			runCtx = provided
-		}
-	}
 
 	go func() {
 		var err error
@@ -133,6 +133,11 @@ func (a *adaptedRunner) Shutdown(ctx context.Context) error {
 	}
 
 	shutdownErr := a.runner.Shutdown(ctx)
+	select {
+	case <-done:
+		return shutdownErr
+	default:
+	}
 	select {
 	case <-done:
 		return shutdownErr
@@ -193,15 +198,18 @@ type Group struct {
 	mu            sync.Mutex
 	state         groupState
 	stopRequested bool
+	startedTaken  bool
 	entries       []namedService
 	started       []namedService
 	startDone     chan struct{}
+	startCancel   context.CancelFunc
 	stopCh        chan struct{}
 	stopOnce      sync.Once
 	shutdownDone  chan struct{}
 	shutdownOnce  sync.Once
 	shutdownErr   error
 	fatalCh       chan error
+	fatalErr      error
 	fatalSet      sync.Once
 }
 
@@ -262,15 +270,19 @@ func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error
 	wrappedOpts := []AdaptOption{
 		WithRunContext(userCfg.runContext),
 		WithOnFatal(func(n string, err error) {
+			wrapped := fmt.Errorf("lifecycle: %s failed: %w", n, err)
+			g.fatalSet.Do(func() {
+				g.mu.Lock()
+				g.fatalErr = wrapped
+				g.mu.Unlock()
+				g.fatalCh <- wrapped
+			})
 			if userCfg.onFatal != nil {
 				userCfg.onFatal(n, err)
 			}
 			if g.cfg.onFatal != nil {
 				g.cfg.onFatal(n, err)
 			}
-			g.fatalSet.Do(func() {
-				g.fatalCh <- fmt.Errorf("lifecycle: %s failed: %w", n, err)
-			})
 		}),
 	}
 	return g.Add(name, Adapt(name, runner, wrappedOpts...))
@@ -279,8 +291,9 @@ func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error
 // Start starts every registered entry in registration order. If an entry fails
 // to start, already-started entries are shut down in reverse order before
 // returning the error. If Shutdown arrives concurrently while Start is in
-// progress, Start stops starting new entries and lets Shutdown drain those
-// already started, returning ErrStopped.
+// progress, Start cancels the startup context, stops starting new entries,
+// lets Shutdown drain those already started (or drains a late-finishing entry
+// itself if Shutdown already timed out), and returns ErrStopped.
 func (g *Group) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -300,12 +313,17 @@ func (g *Group) Start(ctx context.Context) error {
 		return ErrStopped
 	}
 	entries := append([]namedService(nil), g.entries...)
+	startCtx, startCancel := context.WithCancel(ctx)
 	startDone := make(chan struct{})
 	g.state = groupStarting
 	g.startDone = startDone
+	g.startCancel = startCancel
 	g.mu.Unlock()
 
-	defer close(startDone)
+	defer func() {
+		startCancel()
+		close(startDone)
+	}()
 
 	for _, entry := range entries {
 		g.mu.Lock()
@@ -315,15 +333,14 @@ func (g *Group) Start(ctx context.Context) error {
 			return ErrStopped
 		}
 
-		if err := entry.svc.Start(ctx); err != nil {
+		if err := entry.svc.Start(startCtx); err != nil {
 			g.mu.Lock()
-			stopReq := g.stopRequested
 			var toRollback []namedService
-			if !stopReq {
+			if !g.stopRequested {
+				// Keep state in groupStarting (and startDone open) while
+				// rolling back so concurrent Start/Shutdown wait for drain.
 				toRollback = g.started
 				g.started = nil
-				g.state = groupIdle
-				g.startDone = nil
 			}
 			g.mu.Unlock()
 
@@ -333,31 +350,51 @@ func (g *Group) Start(ctx context.Context) error {
 				rbErr = shutdownReverse(rbCtx, toRollback)
 				cancel()
 			}
+
+			g.mu.Lock()
+			g.startCancel = nil
+			if !g.stopRequested && g.state == groupStarting {
+				g.state = groupIdle
+				g.startDone = nil
+			}
+			g.mu.Unlock()
 			return errors.Join(fmt.Errorf("lifecycle: start %s: %w", entry.name, err), rbErr)
 		}
 
 		g.mu.Lock()
-		g.started = append(g.started, entry)
+		taken := g.startedTaken
 		stopReq = g.stopRequested
+		if !taken {
+			g.started = append(g.started, entry)
+		}
 		g.mu.Unlock()
+		if taken {
+			orphanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
+			_ = entry.svc.Shutdown(orphanCtx)
+			cancel()
+			return ErrStopped
+		}
 		if stopReq {
 			return ErrStopped
 		}
 	}
 
 	g.mu.Lock()
+	g.startCancel = nil
 	if g.stopRequested {
 		g.mu.Unlock()
 		return ErrStopped
 	}
 	g.state = groupRunning
+	g.startDone = nil
 	g.mu.Unlock()
 	return nil
 }
 
 // Shutdown shuts down started entries in reverse registration order, joining
 // any errors. Concurrent callers wait until the drain finishes or their own
-// ctx expires. Shutdown also unblocks an active Group.Run.
+// ctx expires. Shutdown also cancels any in-flight startup and unblocks an
+// active Group.Run.
 func (g *Group) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -366,16 +403,25 @@ func (g *Group) Shutdown(ctx context.Context) error {
 	g.mu.Lock()
 	g.stopRequested = true
 	g.stopOnce.Do(func() { close(g.stopCh) })
+	if g.startCancel != nil {
+		g.startCancel()
+	}
 
 	switch g.state {
 	case groupIdle:
 		g.state = groupStopped
+		g.startedTaken = true
 		g.shutdownOnce.Do(func() { close(g.shutdownDone) })
 		g.mu.Unlock()
 		return nil
 	case groupStopping, groupStopped:
 		done := g.shutdownDone
 		g.mu.Unlock()
+		select {
+		case <-done:
+			return g.getShutdownErr()
+		default:
+		}
 		select {
 		case <-done:
 			return g.getShutdownErr()
@@ -389,19 +435,26 @@ func (g *Group) Shutdown(ctx context.Context) error {
 	g.state = groupStopping
 	g.mu.Unlock()
 
+	var waitErr error
 	if wasStarting && startDone != nil {
 		select {
 		case <-startDone:
-		case <-ctx.Done():
+		default:
+			select {
+			case <-startDone:
+			case <-ctx.Done():
+				waitErr = ctx.Err()
+			}
 		}
 	}
 
 	g.mu.Lock()
 	started := g.started
 	g.started = nil
+	g.startedTaken = true
 	g.mu.Unlock()
 
-	err := shutdownReverse(ctx, started)
+	err := errors.Join(waitErr, shutdownReverse(ctx, started))
 
 	g.mu.Lock()
 	g.shutdownErr = err
@@ -417,6 +470,18 @@ func (g *Group) getShutdownErr() error {
 	return g.shutdownErr
 }
 
+func (g *Group) getFatalErr() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.fatalErr
+}
+
+func (g *Group) isStopRequested() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.stopRequested
+}
+
 // Run starts the group, blocks until Shutdown is called, ctx ends, or any
 // Runner fails fatally, and then ensures the group is shut down in reverse
 // order. Calling Shutdown(ctx) performs graceful shutdown with the caller's
@@ -426,9 +491,9 @@ func (g *Group) Run(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	if err := g.Start(ctx); err != nil {
-		if errors.Is(err, ErrStopped) {
+		if g.isStopRequested() {
 			<-g.shutdownDone
-			return g.getShutdownErr()
+			return errors.Join(g.getFatalErr(), g.getShutdownErr())
 		}
 		return err
 	}
@@ -437,7 +502,7 @@ func (g *Group) Run(ctx context.Context) error {
 	select {
 	case <-g.stopCh:
 		<-g.shutdownDone
-		return g.getShutdownErr()
+		return errors.Join(g.getFatalErr(), g.getShutdownErr())
 	case <-ctx.Done():
 	case fatalErr = <-g.fatalCh:
 	}

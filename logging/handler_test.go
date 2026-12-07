@@ -106,4 +106,10 @@ func TestLoggingNilSafety(t *testing.T) {
 	ch.Apply(nil)
 	grouped := ch.WithGroup("grp")
 	slog.New(grouped).Info("ok")
+
+	// Typed-nil *logging.Handler passed to NewHandler must not panic.
+	var typedNil *logging.Handler
+	if wrapped := logging.NewHandler(typedNil); wrapped == nil {
+		t.Fatal("NewHandler(typedNil) returned nil")
+	}
 }
