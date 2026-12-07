@@ -48,15 +48,9 @@ type Handler interface {
 }
 
 // Dispatcher accepts domain events for asynchronous handling. Its methods are
-// safe for concurrent use.
-//
-// Application code calls DispatchAll inside the use case's transaction, after
-// saving the aggregate, whatever the implementation: each implementation binds
-// the events to that transaction itself, so handlers run only for committed
-// transactions. DispatchAll accepts all of its events or none; a non-nil error
-// means they were not accepted and the use case should return it, rolling its
-// transaction back. Lifecycle control belongs to the concrete runtime via
-// github.com/go-jimu/components/lifecycle, not to this port.
+// safe for concurrent use. DispatchAll accepts all of its events or none; call
+// it inside the use case's transaction and return its error, as "Usage"
+// describes.
 type Dispatcher interface {
 	Dispatch(context.Context, Event) error
 	DispatchAll(context.Context, []Event) error

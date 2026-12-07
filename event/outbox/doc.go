@@ -36,9 +36,8 @@
 // # Dispatch
 //
 // Dispatch inside the transaction, after the aggregate is saved, and return
-// the error. This differs from event/inmem.Dispatcher, whose error a use case
-// ignores: here an error means the events cannot be recorded, so the
-// transaction rolls back.
+// the error: it means the events cannot be recorded, so the transaction rolls
+// back.
 //
 //	return manager.Within(ctx, func(ctx context.Context) error {
 //		if err := repo.Save(ctx, order); err != nil {
@@ -154,12 +153,9 @@
 // lease expires: a handler that honors ctx returns, and the record is
 // retried. Size WithLease above the time the slowest record takes to run.
 //
-// Attempts, and the Delivery's Attempt, count the leases taken on a record,
-// not the runs of its handler: they fence a lease, so they only grow. A
-// record released unstarted at Shutdown keeps its count, and its next
-// failure backs off one step further. A Claim that Shutdown cancels after
-// the store committed it leaves its records leased but unrun until the lease
-// expires; Shutdown does not wait for a hung store.
+// Attempts, and the Delivery's Attempt, count leases taken, not handler runs:
+// they fence a lease, so they only grow, even for a record released unstarted
+// at Shutdown.
 //
 // # Relay
 //
@@ -196,11 +192,13 @@
 //
 // # Shutdown
 //
-// Call Shutdown after the servers and workers that dispatch have finished; do
-// not cancel Run's ctx for graceful shutdown (see lifecycle.Runner). Shutdown
-// cancels polling immediately, releases handed-over records not yet started,
-// and waits for running records; dispatches after it are still recorded, see
-// "Dispatch". If ctx ends first, Shutdown cancels the running handler
+// Call Shutdown after the servers and workers that dispatch have finished;
+// Shutdown, not canceling Run's ctx, is the graceful stop (see
+// lifecycle.Runner). It cancels polling, including a Claim in flight, releases
+// handed-over records not yet started, and waits for running records. A Claim
+// the store committed just before it was canceled leaves its records to wait
+// for their lease to expire. Dispatches after Shutdown are still recorded,
+// see "Dispatch". If ctx ends first, Shutdown cancels the running handler
 // contexts and returns ctx.Err(). The WithBestEffort dispatcher owns its own
 // lifecycle (start it before Outbox so LIFO shuts Outbox down first).
 //

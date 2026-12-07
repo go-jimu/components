@@ -30,12 +30,11 @@
 // # Handlers
 //
 // A Handler returns the kinds it reacts to from Listening, and Handle receives
-// each accepted event of those kinds. Single-event handlers use Bind (or
-// NewHandler plus Subscribe) to derive the Kind and type-check at compile
-// time; a typed handler accepts both the value and the pointer form of its
-// event, and panics with ErrInvalidEvent on another Go type under its Kind,
-// which the dispatcher recovers and reports. Multi-event handlers implement
-// Handler directly. Subscribe reports a handler it cannot register.
+// each accepted event of those kinds. Single-event handlers use Bind, or
+// NewHandler and Subscribe, which derive the Kind and type-check at compile
+// time; multi-event handlers implement Handler directly. A typed handler takes
+// its event as a value or a pointer; another Go type under its Kind panics
+// with ErrInvalidEvent, which the dispatcher recovers and reports.
 //
 // Handle returns no error: best-effort dispatchers neither retry nor report
 // handler failures. Must-run handlers whose effects must not be lost implement

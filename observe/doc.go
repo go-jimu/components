@@ -23,13 +23,12 @@
 //
 // # Observation
 //
-// Observer provides a single Start(ctx, op) -> (ctx, end) hook so both tracing
-// (which derives a child span ctx and ends the span on finish) and metrics
-// (which counts outcomes and records durations) plug into every component
-// uniformly. Logs explain what happened; Observer feeds metrics, traces, and
-// alerts.
+// Observer has one hook, Start(ctx, op) -> (ctx, end): a tracer derives a span
+// ctx and ends the span in end, and a metrics backend counts outcomes and
+// records durations. Logs explain what happened; Observer feeds metrics,
+// traces, and alerts.
 //
-// Components fill these Operation fields; an empty cell is left empty:
+// Components fill these Operation fields and leave the others empty:
 //
 //	Component      Action    Kind  Key  ID                Handler   Queue  Scope  Attempt
 //	event.inmem    dispatch  yes   yes
@@ -49,9 +48,6 @@
 // whether or not the broker redelivers. Result.Final marks a failure the
 // component knows ends the work; for message that is only a permanent
 // failure or a panic, so a broker's dead-letter metrics cover the rest.
-//
-// MultiObserver composes several observers, such as one for tracing and one
-// for metrics. NewPropagator and MultiPropagator do the same for propagation.
 //
 // # Attributes
 //

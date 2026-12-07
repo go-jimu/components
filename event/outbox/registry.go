@@ -26,12 +26,11 @@ func NewRegistry() *Registry {
 	return &Registry{kinds: make(map[event.Kind]registration)}
 }
 
-// Register adds event type T under the Kind its zero value reports. Calling
-// Register again with the exact same Go type T is idempotent so multiple
-// handlers may register via Bind[T] independently; registering a
-// different Go type under the same Kind returns ErrDuplicateKind. It returns
-// ErrInvalidEvent wrapped when the Kind is empty, the zero value cannot report
-// it, or only *T has a Validate method. See "Events".
+// Register adds event type T under the Kind its zero value reports;
+// registering T again is a no-op. It returns ErrDuplicateKind for another Go
+// type under that Kind, and ErrInvalidEvent wrapped when the Kind is empty,
+// the zero value cannot report it, or only *T has a Validate method. See
+// "Events".
 func Register[T event.Event](r *Registry) error {
 	_, err := registerWithRollback[T](r)
 	return err

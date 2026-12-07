@@ -3,8 +3,7 @@
 // duplicate requests, and transaction.ErrOutcomeUnknown.
 //
 // Read by task:
-//   - Protecting a transactional write use case: "Usage",
-//     "Transactions and ErrOutcomeUnknown".
+//   - Protecting a write use case or an external call: "Usage", "Leases".
 //   - Computing request parameter fingerprints: "Fingerprints".
 //   - Running periodic cleanup: "Retention".
 //   - Writing a Store adapter: "Writing a store".
@@ -26,16 +25,11 @@
 //		},
 //	)
 //
-// For non-transactional writes (such as calling an external payment API), use
-// Do or Execute outside any local transaction. fn's ctx ends no later than the
-// lease. When the external call fails with an ambiguous outcome (such as a
-// gateway timeout after the remote side may have applied the write), wrap the
-// error with ErrOutcomeUnknown; an error after fn's ctx ended is treated the
-// same way. Guard then keeps the lease held until it expires instead of
-// releasing it for an immediate duplicate execution. Once the lease expires a
-// retry runs fn again, so also pass the idempotency key to the external API
-// when it supports one. In Do, a response that fails to encode after fn
-// succeeded is reported as ErrOutcomeUnknown for the same reason.
+// For non-transactional writes, such as calling an external payment API, use
+// Do or Execute outside any local transaction, and wrap an ambiguous failure,
+// such as a gateway timeout, with ErrOutcomeUnknown (see "Leases"). Pass
+// req.Key to an external API that accepts an idempotency key too: once a held
+// lease expires, a retry runs fn again.
 //
 // Do and DoWithin encode Res as JSON for the replay snapshot; for protobuf or
 // custom binary payloads, use ExecuteWithin or Execute directly and compute
@@ -55,20 +49,31 @@
 //     ExpiresAt deadline. Later retries with the same fingerprint replay the
 //     stored response without re-running fn.
 //
-// # Transactions and ErrOutcomeUnknown
+// # Leases
 //
-// DoWithin acquires the in-progress lease outside the write transaction, then
-// calls Store.Complete inside the same Within of the Guard's Transactor as the
-// business writes so business state and completion commit atomically.
+// fn runs under the lease of the in-progress record, and its ctx ends no
+// later than the lease, so fn stops before another caller can reclaim the
+// record. ExecuteWithin and DoWithin take the lease outside the write
+// transaction and call Store.Complete inside the same Within of the Guard's
+// Transactor as the business writes, so business state and completion commit
+// atomically.
 //
-// When Within fails with a known rollback error (such as validation failure or
-// transaction.ErrConflict) or panics before commit begins, Guard releases the
-// in-progress record so the caller can retry immediately. When Within returns
-// ErrOutcomeUnknown (transaction.ErrOutcomeUnknown), Guard does NOT release
-// the record: if the
-// commit actually succeeded on the database, the next retry immediately
-// replays the committed response; if it rolled back, the next retry reclaims
-// it once the lease expires.
+// How a call fails decides the lease:
+//
+//   - Released, so the caller can retry at once: nothing took effect. In
+//     ExecuteWithin and DoWithin, fn fails, panics, or its ctx ends before
+//     commit begins, or DoWithin's response fails to encode; the transaction
+//     rolls back. In Execute and Do, fn returns any other error while its ctx
+//     is live.
+//   - Held until it expires: the write may have taken effect, and the error
+//     matches ErrOutcomeUnknown. fn's error matches ErrOutcomeUnknown, the
+//     commit outcome is unknown, Execute's fn returns after its ctx ended, or
+//     Do's response fails to encode after fn succeeded. A panic in Execute's
+//     fn holds the lease too.
+//
+// After an unknown commit outcome, a retry replays the response if the commit
+// succeeded, and reclaims the record once the lease expires if it rolled
+// back.
 //
 // # Fingerprints
 //

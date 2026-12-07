@@ -7,10 +7,9 @@ import (
 )
 
 // PropagatingPublisher returns a Publisher that injects propagator's metadata
-// from the Publish ctx into each message's headers before handing it to pub,
-// so runtime composition wires trace propagation once instead of every publish
-// site passing WithTrace. A header the message already carries wins over an
-// injected one. With a nil or no-op propagator it returns pub unchanged.
+// from the Publish ctx into each message's headers before handing it to pub.
+// A header the message already carries wins over an injected one. With a nil
+// or no-op propagator it returns pub unchanged. See "Publishing".
 func PropagatingPublisher(pub Publisher, propagator observe.Propagator) Publisher {
 	if propagator == nil || propagator == observe.NopPropagator() {
 		return pub

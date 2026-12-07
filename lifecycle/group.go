@@ -314,12 +314,10 @@ func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error
 }
 
 // Start starts every registered entry in registration order. If an entry fails
-// to start, already-started entries are shut down in reverse order before
-// returning the error, and the Group is done: later Start and Add return
-// ErrStopped, and Shutdown returns nil. If Shutdown arrives concurrently while Start is in
-// progress, Start cancels the startup context, stops starting new entries,
-// lets Shutdown drain those already started (or drains a late-finishing entry
-// itself if Shutdown already timed out), and returns ErrStopped.
+// to start, Start shuts the started ones down in reverse order and returns the
+// error; the Group is then done, so later Start and Add return ErrStopped and
+// Shutdown returns nil. A Shutdown during Start cancels the startup ctx, and
+// Start returns ErrStopped once the started entries are shut down.
 func (g *Group) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()

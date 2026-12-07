@@ -188,9 +188,7 @@ func (i *Inbox) Within(ctx context.Context, consumer, messageID string, fn func(
 // already carries, and reports whether the message was a duplicate. When it
 // was already processed, JoinTx returns (true, nil) without calling fn,
 // leaving the caller's transaction active and committable; the caller skips
-// its own writes that belong to processing the message. Return JoinTx's error
-// to the caller's Within instead of swallowing it: on some databases (such as
-// PostgreSQL) a failed statement aborts the whole transaction.
+// its own writes that belong to processing the message. See "Usage".
 func (i *Inbox) JoinTx(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (duplicate bool, err error) {
 	if err := validateArgs(consumer, messageID, fn); err != nil {
 		return false, err
@@ -237,9 +235,7 @@ func (i *Inbox) record(ctx context.Context, consumer, messageID string) (bool, e
 // Inbox.Within(ctx, consumer, msg.ID(), ...). A message without an ID, or an
 // empty consumer, cannot be deduplicated: the middleware fails it with an
 // error matching message.ErrPermanent and ErrEmptyMessageID or
-// ErrEmptyConsumer. Give every handler its own consumer name: two handlers
-// sharing one would see each other's messages as duplicates. See
-// "Middleware".
+// ErrEmptyConsumer. See "Middleware".
 func (i *Inbox) Middleware(consumer string) message.Middleware {
 	return func(next message.HandleFunc) message.HandleFunc {
 		return func(ctx context.Context, msg message.Message) error {

@@ -30,8 +30,7 @@
 //  2. Phase 2 (force): if Shutdown's ctx expires before draining finishes,
 //     cancel in-flight handler contexts and return ctx.Err().
 //
-// Gate implements this two-phase state machine for any Runner, eliminating
-// duplicated shutdown coordination across components and broker adapters.
+// Gate implements this two-phase state machine for any Runner.
 //
 // # Supervision
 //
@@ -43,6 +42,6 @@
 //
 // Group orchestrates a list of Services and Runners in registration order on
 // Start and reverse order (LIFO) on Shutdown, rolling back partial startups
-// and escalating fatal Runner failures without requiring any DI framework. A
-// Group starts once: after a failed Start it is done.
+// and escalating fatal Runner failures. A Group starts once: after a failed
+// Start it is done.
 package lifecycle

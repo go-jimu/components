@@ -79,7 +79,7 @@ var (
 	// wraps it to keep the lease held until it expires instead of releasing it
 	// for an immediate, possibly duplicate, retry. It aliases
 	// transaction.ErrOutcomeUnknown, so an unknown commit outcome matches it
-	// too. See "State machine".
+	// too. See "Leases".
 	ErrOutcomeUnknown = transaction.ErrOutcomeUnknown
 )
 
@@ -294,13 +294,9 @@ func New(store Store, opts ...Option) (*Guard, error) {
 }
 
 // Execute runs fn once for req outside any local database transaction and
-// persists the returned bytes as the replay snapshot. fn's ctx ends no later
-// than the lease. When fn fails, Execute releases the lease for an immediate
-// retry unless the outcome is unknown: fn's error matches ErrOutcomeUnknown,
-// or fn's ctx ended (the lease deadline or the caller's cancellation), since
-// an external side effect may already have occurred. Then the lease stays held
-// until it expires and the returned error matches ErrOutcomeUnknown. A panic
-// in fn keeps the lease held too. See "Usage" and "State machine".
+// persists the returned bytes as the replay snapshot. A failure releases or
+// holds the lease as "Leases" describes; the error of a held lease matches
+// ErrOutcomeUnknown.
 func (g *Guard) Execute(
 	ctx context.Context,
 	req Request,
@@ -358,11 +354,8 @@ func (g *Guard) Execute(
 }
 
 // ExecuteWithin runs fn inside the Guard's Transactor (see WithTransactor) and
-// commits Store.Complete in the SAME transaction, guaranteeing atomic recovery
-// from ErrOutcomeUnknown. fn's ctx ends no later than the lease. If fn fails or
-// panics before commit begins, the transaction rolls back and ExecuteWithin
-// releases the lease so the caller can retry immediately. See "Transactions
-// and ErrOutcomeUnknown".
+// commits Store.Complete in the same transaction. A failure releases or holds
+// the lease as "Leases" describes.
 func (g *Guard) ExecuteWithin(
 	ctx context.Context,
 	req Request,

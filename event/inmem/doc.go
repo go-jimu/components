@@ -35,19 +35,16 @@
 // When ctx is in a transaction (see github.com/go-jimu/components/transaction),
 // DispatchAll registers the events with the transaction instead of queueing
 // them: they are queued, in dispatch order, when the transaction commits, and
-// dropped when it rolls back, so handlers never observe uncommitted state. This
+// dropped when it rolls back, so handlers see committed state only. This
 // follows the after-commit semantics of Spring's @TransactionalEventListener
 // and Django's transaction.on_commit.
 //
 // Inside a transaction, DispatchAll returns ErrNotStarted or
-// event.ErrDispatcherClosed at once, rolling the transaction back. Queueing
-// happens after the commit, in the transaction's AfterCommit hook, so a
-// rejection there (the dispatcher closed in between, or ErrAdmissionTimeout)
-// cannot affect the committed transaction: it is logged and reported to the
-// Observer like any other rejection. Waiting for queue space delays Within's
-// return by at most the admission timeout. Events of a transaction whose commit
-// outcome is unknown (transaction.ErrOutcomeUnknown) are dropped, as best-effort
-// delivery allows.
+// event.ErrDispatcherClosed at once. Queueing happens in the transaction's
+// AfterCommit hook: a rejection there, such as ErrAdmissionTimeout, is logged
+// and observed like any other and leaves the commit standing, and waiting for
+// space delays Within's return by up to the admission timeout. Events of a
+// transaction whose commit outcome is unknown are dropped.
 //
 // A ctx in no transaction queues at once. A ctx whose transaction has ended
 // returns transaction.ErrTransactionDone. Handlers of committed events read the

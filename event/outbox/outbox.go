@@ -147,12 +147,8 @@ func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
 	return nil
 }
 
-// Shutdown performs two-phase shutdown of the Relay (stopping new claims while
-// letting running records finish until ctx expires, then canceling running
-// handlers). DispatchAll keeps recording events after Shutdown, unleased, for
-// the Relay of another instance or of the next run. The WithBestEffort dispatcher owns its own lifecycle and should
-// be shut down after Outbox (for example, started before Outbox in a
-// lifecycle.Group). See "Shutdown".
+// Shutdown stops the Relay: it takes no new records and waits for running
+// ones until ctx ends, then cancels them. See "Shutdown".
 func (o *Outbox) Shutdown(ctx context.Context) error {
 	return o.gate.Shutdown(ctx)
 }

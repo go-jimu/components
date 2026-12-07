@@ -358,39 +358,17 @@ and read-side reliability loop, each with a `<pkg>test` in-memory store and
 
 ### Key Safety Invariants
 
-- **`message/inbox`**:
-  - `New(store, tx)` requires the `Transactor` of the store's database.
-  - `Within` wraps `Store.Record` + `fn` in `tx.Within`, short-circuiting on
-    `ErrDuplicate` (which must leave the transaction usable and committable) and
-    rolling back the inbox row on `fn` failure; it returns
-    `(duplicate bool, err error)`.
-  - `JoinTx` joins an existing transaction so callers avoid `transaction.ErrNested`,
-    and also reports `duplicate`, so the use case skips its later writes. Its
-    error must reach the caller's `Within`: on PostgreSQL a failed statement
-    aborts the whole transaction, which is also why `WithinOrJoin` stays off
-    `transaction.Transactor`.
-  - `Middleware` fails a message without an ID, or an empty consumer, with
-    `message.ErrPermanent`.
-- **`idempotency`**:
-  - Every entry point takes an `idempotency.Request{Scope, Key, Fingerprint}`;
-    `ExecuteWithin` / `DoWithin` use the `Transactor` given by
-    `WithTransactor` (`ErrNilTransactor` without one).
-  - `fn` runs under a deadline no later than the lease's `LeaseUntil`; when
-    `fn`'s ctx ended (deadline or caller cancel) or `fn` returns
-    `ErrOutcomeUnknown`, the outcome is unknown and the lease stays held.
-    `Do` failing to encode a response after `fn` succeeded also keeps the
-    lease, with `ErrOutcomeUnknown`.
-  - `ExecuteWithin` / `DoWithin` acquire the `in_progress` lease outside the
-    write transaction and call `Store.Complete` inside `tx.Within`, committing
-    business state and `StatusCompleted` + response snapshot atomically.
-  - Known rollback errors (and panics inside `fn` before commit in
-    `ExecuteWithin`) release the lease immediately for instant retry;
-    non-transactional `Execute` keeps the lease held on panic because an
-    external side effect may already have occurred.
-  - **`transaction.ErrOutcomeUnknown` never releases the lease**: if the
-    database commit succeeded, the next retry immediately replays the stored
-    response; if it rolled back, a retry reclaims the record once the lease
-    expires.
-  - `Do(ctx, guard, req, fn)` and `DoWithin(ctx, guard, req, fn)` follow Go's
-    `ctx`-first parameter convention and encode JSON responses (protobuf callers
-    use `ExecuteWithin` + `FingerprintBytes`).
+The package documentation holds each rule; these are the ones the design
+rests on:
+
+- **`message/inbox`**: `Store.Record` and `fn` share one transaction, and
+  `ErrDuplicate` leaves it committable. `JoinTx` reports the duplicate so the
+  use case skips its later writes, and its error fails the whole use case:
+  on PostgreSQL a failed statement aborts the transaction, which is why
+  `WithinOrJoin` stays off `transaction.Transactor` ("Repositories" in
+  `transaction`).
+- **`idempotency`**: `fn` runs under a deadline no later than its lease, and
+  an unknown outcome holds the lease: the record is replayed if the write
+  committed and reclaimed after the lease expires if it did not ("Leases" in
+  `idempotency`). `ExecuteWithin` / `DoWithin` commit `Store.Complete` with
+  the business writes.

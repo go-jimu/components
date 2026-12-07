@@ -37,15 +37,10 @@ type Service interface {
 	Shutdown(ctx context.Context) error
 }
 
-// Runner is a background component driven by a blocking Run loop and an
-// explicit two-phase Shutdown. Do not cancel Run's ctx for graceful shutdown;
-// call Shutdown(ctx) instead.
-//
-// Run blocks until Shutdown has drained it or its ctx ends. Returning earlier,
-// with or without an error, means the Runner stopped serving: Adapt reports it
-// as fatal, with ErrUnexpectedExit for a nil error. An error Run returns after
-// Shutdown began is part of the shutdown outcome. See "Services and runners"
-// and "Two-phase shutdown".
+// Runner is a background component driven by a blocking Run loop and a
+// two-phase Shutdown. Run blocks until Shutdown has drained it or its ctx
+// ends; an earlier return, nil included, means it stopped serving. See
+// "Services and runners" and "Two-phase shutdown".
 type Runner interface {
 	Run(ctx context.Context) error
 	Shutdown(ctx context.Context) error

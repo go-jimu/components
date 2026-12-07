@@ -34,105 +34,44 @@
 | `PeriodicTaskScheduler`, `Runner`, `Worker` | removed; provider runtimes implement `lifecycle.Runner` or `lifecycle.Service` |
 | `idempotency`, `message/inbox`, `lifecycle`, `observe`, `retry` | new packages |
 
-- Changed: flattened and unified the repository layout toward v1.0, enforced by
-  root `architecture_test.go` (`L2 → L1 → L0`, pure-stdlib L0 kernel, zero
-  heavy SDK dependencies):
-  - Removed the `ddd/` namespace: `ddd/event` → `event` (L0 pure-stdlib
-    contracts) + `event/inmem` (in-memory best-effort `Dispatcher`),
-    `ddd/event/outbox` → `event/outbox`, and `ddd/message` → `message`.
-  - Renamed `sloghelper` → `logging` (`NewLog` → `New`, `ErrorKey` is now a
-    constant alongside `ErrorAttr`, and archived `github.com/pkg/errors` is
-    removed).
-  - Renamed `taskqueue` → `task` and aligned vocabulary with `event` and
-    `message` (`Kind`, `Handler`/`HandleFunc`, `Chain` on `Handler`,
-    `NewEncoded`/`NewJSON`/`NewProto`, `Periodic`/`PeriodicRegistrar`,
-    `ErrDuplicate`, `ErrPermanent`).
-  - Removed `Close` from `event.Dispatcher`, `message.Runner`, and
-    `taskqueue.Runner`/`Worker`; runtime lifecycle is consolidated in
-    `lifecycle`.
-- Added: `retry` (go-jimu/components#102) — zero-dependency `Backoff`
-  strategies (`Exponential` and `Constant` with Full/Equal/None jitter),
-  predicate-required conditional retry (`Do` / `DoValue[T]`), and shared
-  `ErrPermanent` (aliased by `event/outbox`, `message`, and `task`). `config`
-  watcher retries and `event/outbox` relay backoff now reuse `retry.Backoff`.
-- Added: `lifecycle` (go-jimu/components#103) — uniform `Service`
-  (`Start`/`Shutdown`) and `Runner` (`Run`/`Shutdown`) contracts, reusable
-  two-phase shutdown state machine `Gate`, fatal-error escalation wrapper
-  `Adapt`, and ordered LIFO `Group`. `event/inmem.Dispatcher` implements
-  `lifecycle.Service` and `event/outbox.Outbox` implements `lifecycle.Runner`
-  (`Close` replaced by `Shutdown`).
-- Added: `observe` (go-jimu/components#101) — zero-SDK `Carrier`/`Propagator`
-  (structurally compatible with OpenTelemetry `TextMapCarrier`), semantic
-  `Observer` (`Start -> end`), and canonical `Attr*` keys. Integrated across
-  `event/inmem`, `event/outbox` (`WithPropagator`/`WithObserver`, replacing
-  `WithTrace`), `message` (`WithTrace`/`Propagating`/`Observing`), and `task`
-  (`WithTrace`/`Propagating`/`Observing`).
-- Added: single-type-parameter generic handler adapters and one-step binding
-  (go-jimu/components#99): `event.NewHandler[E]` / `event.Bind[E]`,
-  `outbox.NewHandler[E]` / `outbox.Bind[E]` (plus `outbox.Middleware`/`Chain` and idempotent
-  same-type `outbox.Register[T]`), `message.NewHandler[P]` / `message.Bind[P]`
-  (with `WithKind` and `WithMiddleware`), and `task.RegisterSchema[T]` /
-  `task.NewHandler[T]` / `task.Bind[T]`.
-- Added: transactional consumer inbox and write-endpoint idempotency
-  (go-jimu/components#100):
-  - `message/inbox` (+ `inboxtest` in-memory store and `TestStore` conformance
-    suite) for atomic `(consumer, message_id)` deduplication inside local
-    transactions (`Within`, `JoinTx`, `Middleware`).
-  - `idempotency` (+ `idempotencytest` in-memory store and `TestStore`
-    conformance suite) for lease-fenced `in_progress` → `completed` response
-    snapshots, SHA-256 request fingerprints, and `transaction.ErrOutcomeUnknown`
-    recovery (`Execute`, `ExecuteWithin`, `Do[Res]`, `DoWithin[Res]`).
-- Changed (API review before v1.0.0, go-jimu/components#105):
-  - `event/inmem.Dispatcher.DispatchAll` inside `transaction.Within` queues the
-    events in an `AfterCommit` hook, so handlers run only after commit and a
-    rollback drops them; outside a transaction it queues at once. Closed or
-    unstarted dispatchers still fail the call synchronously.
-  - `event.Subscriber.Subscribe` returns an error (`ErrNilHandler`,
-    `ErrNoListening`, `ErrEmptyKind`, `ErrDispatcherClosed`); added
-    `event.Bind[E]`. `event.NewHandler[E]` accepts both `E` and `*E`; any
-    other type panics with `ErrInvalidEvent` wrapped.
-  - `event/outbox`: `Subscribe[E]` → `Bind[E]`; a nil handler or callback
-    returns `ErrNilHandler`. `DispatchAll` keeps recording, unleased, after
-    `Shutdown` instead of returning `event.ErrDispatcherClosed`.
-  - `lifecycle`: a Runner returning nil before `Shutdown` escalates as
-    `ErrUnexpectedExit`; a Run error during draining is returned by
-    `Shutdown`; a `Group` whose `Start` failed is terminal.
-  - `idempotency`: every entry point takes `Request{Scope, Key, Fingerprint}`;
-    the transactional ones use `WithTransactor` instead of a `tx` argument;
-    added `ErrOutcomeUnknown` (alias of `transaction.ErrOutcomeUnknown`).
-  - `message/inbox`: `New` requires the `Transactor` (`ErrNilTransactor`);
-    `Within` and `JoinTx` return `(duplicate bool, err error)`; `Middleware`
-    fails a message without an ID, or an empty consumer, with
-    `message.ErrPermanent`.
-  - `observe`: `PropagatorFunc` → `NewPropagator(inject, extract)`; `Multi` →
-    `MultiObserver`. A failure is `OutcomeRetried` only where the component
-    knows a retry follows; `message` reports `OutcomeError`.
-  - `message.PayloadRegistry.Register` returns `ErrDuplicateKind` for a kind
-    that already has a factory, as `Bind` does, instead of replacing it.
-  - `event/inmem`: a follow-up dispatched with a handler's ctx skips the
-    capacity check only while that handler runs.
-  - `retry`: `Constant(delay, jitter)` → `Constant(ConstantConfig{Delay,
-    Jitter, Rand})`; `Do` returns `context.DeadlineExceeded` at once when the
-    next delay would outlast the deadline.
-  - `task`: `WithCodec` → `WithDecodeCodec`; a missing or unknown payload
-    codec on decode wraps `ErrPermanent`.
-  - `logging.Error` recognizes any error implementing `slog.LogValuer`, and
-    `github.com/samber/oops` (with its transitive
-    `go.opentelemetry.io/otel/trace`) is no longer a dependency.
-  - Added `message.PropagatingPublisher` and `task.PropagatingEnqueuer` to
-    inject trace headers once at composition; headers already set win.
-- Fixed (go-jimu/components#105):
-  - `idempotency`: `fn` ran with a deadline later than its lease, and the
-    lease was released when `fn`'s ctx ended, so a retry could run `fn`
-    twice; `Do` released the lease when the response failed to encode after
-    `fn` succeeded. Both now keep the lease and report `ErrOutcomeUnknown`.
-  - `lifecycle`: a Runner returning nil early went unnoticed, and Run errors
-    during draining were dropped.
-  - `event/outbox`: a record built before the Relay started and committed
-    after its first claim waited for the next poll; the Relay now claims at
-    once.
-  - `architecture_test.go` checks transitive dependencies of non-test code
-    against the forbidden list, not only direct imports.
+- Changed: flattened the repository layout, enforced by root
+  `architecture_test.go` (`L2 → L1 → L0`, a pure-stdlib L0 kernel, and no
+  heavy SDK among the transitive dependencies of non-test code); see the
+  migration table above. `Close` left the application-facing ports: runtime
+  lifecycle lives in `lifecycle`.
+- Added: `retry` (go-jimu/components#102) — `Backoff` strategies
+  (`Exponential` and `Constant`, Full/Equal/None jitter, injectable `Rand`),
+  predicate-required conditional retry (`Do` / `DoValue[T]`), and the shared
+  `ErrPermanent` that `event/outbox`, `message`, and `task` alias.
+- Added: `lifecycle` (go-jimu/components#103) — `Service` (`Start`/`Shutdown`)
+  and `Runner` (`Run`/`Shutdown`), the two-phase shutdown `Gate`, `Adapt`,
+  which escalates a Runner that stops before `Shutdown` (`ErrUnexpectedExit`
+  for a nil return), and the LIFO `Group`.
+- Added: `observe` (go-jimu/components#101) — `Carrier`, `Propagator`
+  (`NewPropagator`, `MultiPropagator`), `Observer` (`MultiObserver`), and
+  `Attr*` keys, used by `event/inmem`, `event/outbox`, `message`, and `task`.
+  `message.PropagatingPublisher` and `task.PropagatingEnqueuer` inject the
+  trace at composition.
+- Added: typed handlers and one-step binding (go-jimu/components#99):
+  `event.NewHandler[E]` / `event.Bind[E]`, `outbox.NewHandler[E]` /
+  `outbox.Bind[E]`, `message.NewHandler[P]` / `message.Bind[P]`, and
+  `task.RegisterSchema[T]` / `task.NewHandler[T]` / `task.Bind[T]`.
+- Added: `message/inbox` and `idempotency` (go-jimu/components#100), each with
+  an in-memory store and a `TestStore` conformance suite: transactional
+  `(consumer, message_id)` deduplication that reports duplicates, and
+  lease-fenced response replay keyed by `Request{Scope, Key, Fingerprint}`
+  that holds the lease on an unknown outcome (`ErrOutcomeUnknown`).
+- Changed: `event/inmem` dispatches inside `transaction.Within` after commit
+  and drops the events of a rolled-back transaction.
+- Changed: `event/outbox.DispatchAll` keeps recording after `Shutdown`
+  instead of returning `event.ErrDispatcherClosed`.
+- Changed: a missing or unknown task payload codec fails decoding with
+  `task.ErrPermanent`.
+- Changed: `logging.Error` renders any error implementing `slog.LogValuer`;
+  `github.com/samber/oops`, and the `go.opentelemetry.io/otel/trace` it
+  brought in, are no longer dependencies.
+- Fixed: an outbox record committed while its Relay was starting waited for
+  the next poll; the Relay now claims it at once.
 - Changed: `event/outbox.Store.Purge` now returns `(int64, error)` matching
   `inbox.Store.Purge` and `idempotency.Store.Purge`; `Outbox.Shutdown` no
   longer implicitly shuts down a dispatcher passed via `WithBestEffort` (the

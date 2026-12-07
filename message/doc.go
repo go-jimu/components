@@ -52,10 +52,9 @@
 //
 //  1. Build a PayloadRegistry and pass it to the provider as its
 //     PayloadResolver, for example kafka.WithPayloadResolver.
-//  2. Bind single-type handlers with Bind[P] (which registers the payload
-//     factory and subscribes the typed handler in one step), or register
-//     factories manually with PayloadRegistry.Register and subscribe
-//     multi-kind handlers with Subscriber.Subscribe.
+//  2. Subscribe each handler as "Handlers" describes. Bind[P] registers the
+//     payload factory too; register the factories of a handler subscribed
+//     with Subscriber.Subscribe with PayloadRegistry.Register.
 //  3. Run the provider via github.com/go-jimu/components/lifecycle.
 //
 // # Handlers

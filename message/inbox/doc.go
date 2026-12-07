@@ -27,21 +27,19 @@
 // When the caller already opened a transaction (for example inside an
 // application use case), call JoinTx instead of Within to avoid nested
 // transactions (transaction.ErrNested). On a duplicate it returns (true, nil),
-// so the use case skips the writes it would make after JoinTx. Return its
-// error to the caller's Within rather than swallowing it: on databases such as
-// PostgreSQL a failed statement aborts the whole transaction. For the same
-// reason transaction.Transactor offers no join-or-begin to application code.
+// so the use case skips the writes it would make after JoinTx. The use case
+// returns JoinTx's error from Within; "Repositories" in package transaction
+// explains why.
 //
 // # Middleware
 //
 // Inbox.Middleware wraps a message.HandleFunc so every delivered message runs
 // inside Inbox.Within(ctx, consumer, msg.ID(), ...). Give every handler its
-// own consumer name: handlers of one Kind sharing a name would deduplicate
-// each other away. A message without an ID fails with message.ErrPermanent,
-// since it cannot be deduplicated. Use Middleware only when
-// the wrapped handler does not open its own transaction.Within (use
-// repositories directly or transaction.WithinOrJoin); otherwise call JoinTx
-// inside the use case's Within.
+// own consumer name: handlers of one Kind sharing a name deduplicate each
+// other's messages away. A message without an ID fails with
+// message.ErrPermanent, since it cannot be deduplicated. Wrap a handler that
+// writes through repositories directly; for a use case that opens its own
+// Within, call JoinTx inside it instead.
 //
 // # Retention
 //

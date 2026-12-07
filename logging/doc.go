@@ -24,9 +24,6 @@
 //     the chain as it renders itself.
 //   - no structured error in the chain: a group of msg.
 //
-// The package depends on no error library: any error type that implements
-// slog.LogValuer takes part.
-//
 // # Logging conventions
 //
 // The go-jimu components and the github.com/go-jimu/contrib adapters log by

@@ -7,10 +7,10 @@ import (
 )
 
 // PropagatingEnqueuer returns an Enqueuer that injects propagator's metadata
-// from the Enqueue ctx into each task's headers before handing it to enq, so
-// runtime composition wires trace propagation once instead of every enqueue
-// site passing WithTrace. A header the task already carries wins over an
-// injected one. With a nil or no-op propagator it returns enq unchanged.
+// from the Enqueue ctx into each task's headers before handing it to enq. A
+// header the task already carries wins over an injected one. With a nil or
+// no-op propagator it returns enq unchanged. See "Creating and enqueueing
+// tasks".
 func PropagatingEnqueuer(enq Enqueuer, propagator observe.Propagator) Enqueuer {
 	if propagator == nil || propagator == observe.NopPropagator() {
 		return enq

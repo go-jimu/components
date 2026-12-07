@@ -25,8 +25,8 @@ type Outcome string
 const (
 	// OutcomeSuccess reports that the operation completed successfully.
 	OutcomeSuccess Outcome = "success"
-	// OutcomeRetried reports a failure the component knows will be retried:
-	// only components that own or see the retry schedule report it.
+	// OutcomeRetried reports a failure the component knows will be retried.
+	// See "Observation".
 	OutcomeRetried Outcome = "retried"
 	// OutcomePermanent reports a permanent failure that will not be retried.
 	OutcomePermanent Outcome = "permanent"
@@ -41,8 +41,7 @@ const (
 	// OutcomeLeaseLost reports a lost distributed lease.
 	OutcomeLeaseLost Outcome = "lease_lost"
 	// OutcomeError reports any other failure, including one the component
-	// cannot tell will be retried, such as a message.Observing failure the
-	// broker may redeliver.
+	// cannot tell will be retried. See "Observation".
 	OutcomeError Outcome = "error"
 )
 
@@ -54,13 +53,10 @@ type Result struct {
 	Final    bool
 }
 
-// Observer receives lifecycle hooks around component operations so callers can
-// bridge to OpenTelemetry Tracing, Metrics, or alerting backends without
-// coupling components to any telemetry SDK.
-//
-// Start may derive a child ctx (such as one carrying a new span) and returns a
-// callback that the caller invokes once when the operation ends.
-// Implementations must be safe for concurrent use. See "Observation".
+// Observer is notified around component operations. Start may derive a child
+// ctx, such as one carrying a new span, and returns a callback the caller
+// invokes once when the operation ends. Implementations are safe for
+// concurrent use. See "Observation".
 type Observer interface {
 	Start(ctx context.Context, op Operation) (context.Context, func(Result))
 }
