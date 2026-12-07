@@ -33,6 +33,9 @@ type Outbox struct {
 	handlers map[string]Handler
 
 	hints chan []Record
+	// nudge asks the Relay to claim at once: records committed unleased while
+	// it runs would otherwise wait for the next poll.
+	nudge chan struct{}
 	// taking is true while the Relay's loop takes records; it clears when the
 	// loop exits, before running records finish.
 	taking atomic.Bool
@@ -68,14 +71,18 @@ func New(store Store, registry *Registry, opts ...Option) (*Outbox, error) {
 		cfg:      cfg,
 		handlers: make(map[string]Handler),
 		hints:    make(chan []Record, 1024),
+		nudge:    make(chan struct{}, 1),
 	}, nil
 }
 
 // Subscribe adds a must-run handler; subscribe every one before traffic
-// starts. It returns ErrInvalidHandler, ErrDuplicateHandler, or
+// starts. It returns ErrNilHandler, ErrInvalidHandler, ErrDuplicateHandler, or
 // ErrUnregisteredKind wrapped when the Registry lacks one of its kinds.
 func (o *Outbox) Subscribe(h Handler) error {
-	if h == nil || h.Name() == "" || len(h.Listening()) == 0 {
+	if h == nil {
+		return ErrNilHandler
+	}
+	if h.Name() == "" || len(h.Listening()) == 0 {
 		return ErrInvalidHandler
 	}
 	for _, kind := range h.Listening() {
@@ -100,9 +107,6 @@ func (o *Outbox) Dispatch(ctx context.Context, e event.Event) error {
 // DispatchAll adds events to the transaction ctx is in, all or none; see
 // "Dispatch" for when to call it and the errors it returns.
 func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
-	if o.gate.Stopped() {
-		return event.ErrDispatcherClosed
-	}
 	subscribed := o.subscribed()
 	for _, e := range events {
 		if e == nil {
@@ -145,7 +149,8 @@ func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
 
 // Shutdown performs two-phase shutdown of the Relay (stopping new claims while
 // letting running records finish until ctx expires, then canceling running
-// handlers). The WithBestEffort dispatcher owns its own lifecycle and should
+// handlers). DispatchAll keeps recording events after Shutdown, unleased, for
+// the Relay of another instance or of the next run. The WithBestEffort dispatcher owns its own lifecycle and should
 // be shut down after Outbox (for example, started before Outbox in a
 // lifecycle.Group). See "Shutdown".
 func (o *Outbox) Shutdown(ctx context.Context) error {
@@ -189,10 +194,19 @@ func (o *Outbox) flush(ctx context.Context) error {
 		}
 	}
 	return transaction.AfterCommit(ctx, func(ctx context.Context) {
-		if len(records) > 0 && records[0].LeaseOwner != "" {
+		switch {
+		case len(records) == 0:
+		case records[0].LeaseOwner != "":
 			select {
 			case o.hints <- records:
 			default: // the records wait for their lease to expire; see "Leases"
+			}
+		case o.relaying():
+			// Built before the Relay ran, committed after: its first claim may
+			// have missed them.
+			select {
+			case o.nudge <- struct{}{}:
+			default: // a claim is already due
 			}
 		}
 		if o.cfg.bestEffort != nil {

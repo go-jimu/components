@@ -11,11 +11,15 @@
 //
 // # Usage
 //
-// Guard orchestrates an idempotency Store. For a transactional write use case,
-// wrap the use case with DoWithin (or ExecuteWithin for raw bytes):
+// Guard orchestrates an idempotency Store. Build it with the Transactor of the
+// Store's database, and wrap a transactional write use case with DoWithin (or
+// ExecuteWithin for raw bytes):
+//
+//	guard, err := idempotency.New(store, idempotency.WithTransactor(transactor))
 //
 //	fp, _ := idempotency.Fingerprint(cmd)
-//	res, replayed, err := idempotency.DoWithin(ctx, guard, transactor, "user.create", key, fp,
+//	req := idempotency.Request{Scope: "user.create", Key: key, Fingerprint: fp}
+//	res, replayed, err := idempotency.DoWithin(ctx, guard, req,
 //		func(txCtx context.Context) (CreateUserResult, error) {
 //			// Aggregate writes and event/outbox dispatches join txCtx.
 //			return createUser(txCtx, cmd)
@@ -23,14 +27,20 @@
 //	)
 //
 // For non-transactional writes (such as calling an external payment API), use
-// Do or Execute outside any local transaction. If an external call fails with
-// an ambiguous outcome (such as a network timeout after the remote side may
-// have applied the write), wrap the error with transaction.ErrOutcomeUnknown so
-// Guard keeps the lease held until it expires instead of releasing it for
-// immediate duplicate execution. Do and DoWithin encode Res as JSON for the
-// replay snapshot; for protobuf or custom binary payloads, use ExecuteWithin or
-// Execute directly and compute deterministic fingerprints with FingerprintBytes
-// (for example with proto.MarshalOptions{Deterministic: true}).
+// Do or Execute outside any local transaction. fn's ctx ends no later than the
+// lease. When the external call fails with an ambiguous outcome (such as a
+// gateway timeout after the remote side may have applied the write), wrap the
+// error with ErrOutcomeUnknown; an error after fn's ctx ended is treated the
+// same way. Guard then keeps the lease held until it expires instead of
+// releasing it for an immediate duplicate execution. Once the lease expires a
+// retry runs fn again, so also pass the idempotency key to the external API
+// when it supports one. In Do, a response that fails to encode after fn
+// succeeded is reported as ErrOutcomeUnknown for the same reason.
+//
+// Do and DoWithin encode Res as JSON for the replay snapshot; for protobuf or
+// custom binary payloads, use ExecuteWithin or Execute directly and compute
+// deterministic fingerprints with FingerprintBytes (for example with
+// proto.MarshalOptions{Deterministic: true}).
 //
 // # State machine
 //
@@ -48,13 +58,14 @@
 // # Transactions and ErrOutcomeUnknown
 //
 // DoWithin acquires the in-progress lease outside the write transaction, then
-// calls Store.Complete inside the same transaction.Within as the business
-// writes so business state and completion commit atomically.
+// calls Store.Complete inside the same Within of the Guard's Transactor as the
+// business writes so business state and completion commit atomically.
 //
 // When Within fails with a known rollback error (such as validation failure or
 // transaction.ErrConflict) or panics before commit begins, Guard releases the
 // in-progress record so the caller can retry immediately. When Within returns
-// transaction.ErrOutcomeUnknown, Guard does NOT release the record: if the
+// ErrOutcomeUnknown (transaction.ErrOutcomeUnknown), Guard does NOT release
+// the record: if the
 // commit actually succeeded on the database, the next retry immediately
 // replays the committed response; if it rolled back, the next retry reclaims
 // it once the lease expires.

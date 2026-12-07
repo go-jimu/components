@@ -57,9 +57,9 @@ func NewPayloadRegistry() *PayloadRegistry {
 }
 
 // Register associates kind with factory, which returns a new, empty protobuf
-// target on every call. Registering a kind again replaces its factory. It
-// returns ErrEmptyKind for an empty kind and ErrNilPayloadFactory for a nil
-// factory.
+// target on every call. It returns ErrEmptyKind for an empty kind,
+// ErrNilPayloadFactory for a nil factory, and ErrDuplicateKind wrapped when
+// kind already has a factory, from Register or Bind.
 func (r *PayloadRegistry) Register(kind Kind, factory func() proto.Message) error {
 	if kind == "" {
 		return ErrEmptyKind
@@ -70,6 +70,9 @@ func (r *PayloadRegistry) Register(kind Kind, factory func() proto.Message) erro
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, existed := r.factories[kind]; existed {
+		return fmt.Errorf("%w: %s", ErrDuplicateKind, kind)
+	}
 	r.factories[kind] = payloadEntry{factory: factory}
 	return nil
 }

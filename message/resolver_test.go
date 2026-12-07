@@ -1,6 +1,7 @@
 package message_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -95,3 +96,22 @@ func TestPayloadResolverFuncRejectsNilOutputs(t *testing.T) {
 	require.ErrorIs(t, err, message.ErrNilPayloadFactory)
 	require.Nil(t, payload)
 }
+
+// Intent: Register and Bind agree: a kind that already has a factory, from
+// either, is not silently replaced.
+func TestPayloadRegistryRegisterRejectsRegisteredKind(t *testing.T) {
+	registry := message.NewPayloadRegistry()
+	factory := func() proto.Message { return &testdata.TestModel{} }
+	require.NoError(t, registry.Register("test.test_model", factory))
+	require.ErrorIs(t, registry.Register("test.test_model", factory), message.ErrDuplicateKind)
+
+	bound := message.NewPayloadRegistry()
+	require.NoError(t, message.Bind(bound, &nopSubscriber{}, func(context.Context, message.Message, *testdata.TestModel) error {
+		return nil
+	}))
+	require.ErrorIs(t, bound.Register(message.KindOf(&testdata.TestModel{}), factory), message.ErrDuplicateKind)
+}
+
+type nopSubscriber struct{}
+
+func (*nopSubscriber) Subscribe(message.Handler) error { return nil }

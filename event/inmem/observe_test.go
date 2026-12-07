@@ -20,19 +20,19 @@ type orderPaidEvent struct {
 func (orderPaidEvent) Kind() event.Kind { return "order.paid" }
 
 func TestDispatcherPropagatorAndObserver(t *testing.T) {
-	prop := observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+	prop := observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if id, ok := ctx.Value(propTraceKey{}).(string); ok {
 				c.Set("traceparent", id)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if id := c.Get("traceparent"); id != "" {
 				return context.WithValue(ctx, propTraceKey{}, id)
 			}
 			return ctx
 		},
-	}
+	)
 
 	var mu sync.Mutex
 	var outcomes []observe.Outcome
@@ -55,11 +55,11 @@ func TestDispatcherPropagatorAndObserver(t *testing.T) {
 		gotTrace <- ctx.Value(propTraceKey{})
 	})
 	require.NoError(t, err)
-	d.Subscribe(h)
-	d.Subscribe(handlerFunc{
+	require.NoError(t, d.Subscribe(h))
+	require.NoError(t, d.Subscribe(handlerFunc{
 		kinds:  []event.Kind{"order.panic"},
 		handle: func(context.Context, event.Event) { panic("boom") },
-	})
+	}))
 
 	require.NoError(t, d.Start(context.Background()))
 	ctx := context.WithValue(context.Background(), propTraceKey{}, "00-trace-42")

@@ -204,6 +204,10 @@ func DoValue[T any](ctx context.Context, fn func(context.Context) (T, error), op
 		if delay < 0 {
 			delay = 0
 		}
+		if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
+			// The next attempt could not start before the deadline.
+			return zero, joinContextErr(context.DeadlineExceeded, lastErr)
+		}
 		if cfg.onRetry != nil {
 			cfg.onRetry(Attempt{
 				Number: attempt,

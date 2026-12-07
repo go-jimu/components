@@ -90,10 +90,10 @@ func TestExponentialBackoffJitterBounds(t *testing.T) {
 }
 
 func TestConstantBackoff(t *testing.T) {
-	if got := retry.Constant(5*time.Millisecond, retry.JitterNone).Next(3); got != 5*time.Millisecond {
+	if got := retry.Constant(retry.ConstantConfig{Delay: 5 * time.Millisecond, Jitter: retry.JitterNone}).Next(3); got != 5*time.Millisecond {
 		t.Fatalf("got %v, want 5ms", got)
 	}
-	if got := retry.Constant(-time.Second, retry.JitterFull).Next(1); got != 0 {
+	if got := retry.Constant(retry.ConstantConfig{Delay: -time.Second, Jitter: retry.JitterFull}).Next(1); got != 0 {
 		t.Fatalf("negative delay: got %v, want 0", got)
 	}
 }
@@ -133,7 +133,7 @@ func TestDoSuccessAndTransientRecovery(t *testing.T) {
 		return nil
 	},
 		retry.WithMaxAttempts(4),
-		retry.WithBackoff(retry.Constant(time.Millisecond, retry.JitterNone)),
+		retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Millisecond, Jitter: retry.JitterNone})),
 		retry.WithErrors(errTransient),
 		retry.WithOnRetry(func(a retry.Attempt) { recorded = append(recorded, a) }),
 	)
@@ -155,7 +155,7 @@ func TestDoPermanentStopsImmediatelyEvenWhenPredicateAllows(t *testing.T) {
 		return retry.Permanent(errTransient)
 	},
 		retry.WithMaxAttempts(5),
-		retry.WithBackoff(retry.Constant(0, retry.JitterNone)),
+		retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: 0, Jitter: retry.JitterNone})),
 		retry.WithIf(func(error) bool { return true }),
 	)
 	if !retry.IsPermanent(err) || !errors.Is(err, errTransient) {
@@ -193,7 +193,7 @@ func TestDoExhaustedAttempts(t *testing.T) {
 		return errTransient
 	},
 		retry.WithMaxAttempts(3),
-		retry.WithBackoff(retry.Constant(0, retry.JitterNone)),
+		retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: 0, Jitter: retry.JitterNone})),
 		retry.WithErrors(errTransient),
 	)
 	if !errors.Is(err, errTransient) {
@@ -231,7 +231,7 @@ func TestDoRespectsContextCancellation(t *testing.T) {
 			return errTransient
 		},
 			retry.WithMaxAttempts(5),
-			retry.WithBackoff(retry.Constant(time.Hour, retry.JitterNone)),
+			retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Hour, Jitter: retry.JitterNone})),
 			retry.WithErrors(errTransient),
 		)
 		if !errors.Is(err, context.Canceled) {
@@ -245,7 +245,7 @@ func TestDoRespectsContextCancellation(t *testing.T) {
 		},
 			retry.WithMaxAttempts(100),
 			retry.WithMaxElapsed(25*time.Millisecond),
-			retry.WithBackoff(retry.Constant(15*time.Millisecond, retry.JitterNone)),
+			retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: 15 * time.Millisecond, Jitter: retry.JitterNone})),
 			retry.WithErrors(errTransient),
 		)
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -263,7 +263,7 @@ func TestDoValueReturnsResult(t *testing.T) {
 		}
 		return "ok", nil
 	},
-		retry.WithBackoff(retry.Constant(0, retry.JitterNone)),
+		retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: 0, Jitter: retry.JitterNone})),
 		retry.WithErrors(transaction.ErrConflict),
 	)
 	if err != nil || got != "ok" || attempts != 2 {
@@ -297,7 +297,7 @@ func TestDoUnlimitedAttemptsAndJoinsRootCauseOnTimeout(t *testing.T) {
 	},
 		retry.WithUnlimitedAttempts(),
 		retry.WithMaxElapsed(25*time.Millisecond),
-		retry.WithBackoff(retry.Constant(5*time.Millisecond, retry.JitterNone)),
+		retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: 5 * time.Millisecond, Jitter: retry.JitterNone})),
 		retry.WithErrors(errTransient),
 	)
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errTransient) {

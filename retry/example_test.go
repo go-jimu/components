@@ -21,7 +21,7 @@ func ExampleDo() {
 			return nil
 		},
 		retry.WithMaxAttempts(3),
-		retry.WithBackoff(retry.Constant(0, retry.JitterNone)),
+		retry.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: 0, Jitter: retry.JitterNone})),
 		retry.WithErrors(transaction.ErrConflict),
 	)
 	fmt.Println(err, attempts)

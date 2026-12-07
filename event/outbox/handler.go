@@ -12,7 +12,7 @@ import (
 )
 
 // Handler is a must-run handler. Single-event handlers should prefer
-// NewHandler or Subscribe; multi-event handlers (such as projectors) implement
+// NewHandler or Bind; multi-event handlers (such as projectors) implement
 // Handler directly. See "Handlers".
 type Handler interface {
 	// Name keys the handler's records; keep it stable, see "Handlers".
@@ -55,7 +55,7 @@ func (c chainedHandler) Handle(ctx context.Context, e event.Event) error {
 	return c.handle(ctx, e)
 }
 
-// HandlerOption configures NewHandler and Subscribe.
+// HandlerOption configures NewHandler and Bind.
 type HandlerOption func(*handlerConfig)
 
 type handlerConfig struct {
@@ -88,10 +88,13 @@ func (h typedHandler[E]) Handle(ctx context.Context, e event.Event) error {
 
 // NewHandler constructs a typed must-run Handler for a single event type E,
 // deriving Kind from E's zero value and enforcing the same validation rules as
-// Register[E]. It returns ErrInvalidHandler for an empty name or nil fn, and
-// ErrInvalidEvent wrapped for an invalid event type.
+// Register[E]. It returns ErrNilHandler for a nil fn, ErrInvalidHandler for an
+// empty name, and ErrInvalidEvent wrapped for an invalid event type.
 func NewHandler[E event.Event](name string, fn func(context.Context, E) error, opts ...HandlerOption) (Handler, error) {
-	if name == "" || fn == nil {
+	if fn == nil {
+		return nil, ErrNilHandler
+	}
+	if name == "" {
 		return nil, ErrInvalidHandler
 	}
 	kind, err := validateEventType[E]()
@@ -111,12 +114,12 @@ func NewHandler[E event.Event](name string, fn func(context.Context, E) error, o
 	return h, nil
 }
 
-// Subscribe registers event type E in ob's Registry and subscribes a typed
-// Handler under name in one step, preventing missing registrations or
-// value/pointer type mismatches. If ob.Subscribe fails, any newly added
-// Registry entry is rolled back so ob's Registry is not left partially
-// populated. See "Handlers".
-func Subscribe[E event.Event](ob *Outbox, name string, fn func(context.Context, E) error, opts ...HandlerOption) error {
+// Bind registers event type E in ob's Registry and subscribes a typed Handler
+// under name in one step, preventing missing registrations or value/pointer
+// type mismatches. If ob.Subscribe fails, any newly added Registry entry is
+// rolled back so ob's Registry is not left partially populated. It returns
+// ErrInvalidHandler for a nil ob. See "Handlers".
+func Bind[E event.Event](ob *Outbox, name string, fn func(context.Context, E) error, opts ...HandlerOption) error {
 	if ob == nil {
 		return ErrInvalidHandler
 	}

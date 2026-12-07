@@ -29,6 +29,30 @@
 // uniformly. Logs explain what happened; Observer feeds metrics, traces, and
 // alerts.
 //
+// Components fill these Operation fields; an empty cell is left empty:
+//
+//	Component      Action    Kind  Key  ID                Handler   Queue  Scope  Attempt
+//	event.inmem    dispatch  yes   yes
+//	event.inmem    handle    yes   yes                    handler
+//	event.outbox   handle    yes        record ID         handler                 yes
+//	event.outbox   complete             record ID         handler                 yes
+//	event.outbox   release              record ID         handler                 yes
+//	message        handle    yes   yes  message ID
+//	message.inbox  handle               message ID        consumer
+//	task           handle    yes        task ID                     yes           yes
+//	idempotency    execute         yes                                     yes
+//
+// A failure is OutcomeRetried only where the component knows a retry
+// follows: event/outbox, which schedules its own retries, and task, whose
+// provider reports the attempt and retry limit. message cannot see the
+// broker's redelivery policy, so a failure it observes is OutcomeError
+// whether or not the broker redelivers. Result.Final marks a failure the
+// component knows ends the work; for message that is only a permanent
+// failure or a panic, so a broker's dead-letter metrics cover the rest.
+//
+// MultiObserver composes several observers, such as one for tracing and one
+// for metrics. NewPropagator and MultiPropagator do the same for propagation.
+//
 // # Attributes
 //
 // The Attr* constants are the single source of truth for snake_case attribute

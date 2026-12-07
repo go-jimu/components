@@ -46,27 +46,33 @@ type Propagator interface {
 	Extract(ctx context.Context, carrier Carrier) context.Context
 }
 
-// PropagatorFunc adapts inject and extract functions into a Propagator. Either
-// function may be nil.
-type PropagatorFunc struct {
-	InjectFunc  func(ctx context.Context, carrier Carrier)
-	ExtractFunc func(ctx context.Context, carrier Carrier) context.Context
+// NewPropagator returns a Propagator that calls inject and extract. Either may
+// be nil: Inject then does nothing, and Extract returns ctx unchanged. Inject
+// skips a nil carrier, and Extract an empty one, and Extract returns ctx when
+// extract returns nil.
+func NewPropagator(
+	inject func(ctx context.Context, carrier Carrier),
+	extract func(ctx context.Context, carrier Carrier) context.Context,
+) Propagator {
+	return funcPropagator{inject: inject, extract: extract}
 }
 
-// Inject calls InjectFunc when non-nil and carrier is non-nil.
-func (f PropagatorFunc) Inject(ctx context.Context, carrier Carrier) {
-	if f.InjectFunc != nil && carrier != nil {
-		f.InjectFunc(ctx, carrier)
+type funcPropagator struct {
+	inject  func(ctx context.Context, carrier Carrier)
+	extract func(ctx context.Context, carrier Carrier) context.Context
+}
+
+func (f funcPropagator) Inject(ctx context.Context, carrier Carrier) {
+	if f.inject != nil && carrier != nil {
+		f.inject(ctx, carrier)
 	}
 }
 
-// Extract calls ExtractFunc when non-nil and carrier is non-empty, returning
-// ctx unchanged otherwise (or when ExtractFunc returns nil).
-func (f PropagatorFunc) Extract(ctx context.Context, carrier Carrier) context.Context {
-	if f.ExtractFunc == nil || len(carrier) == 0 {
+func (f funcPropagator) Extract(ctx context.Context, carrier Carrier) context.Context {
+	if f.extract == nil || len(carrier) == 0 {
 		return ctx
 	}
-	if derived := f.ExtractFunc(ctx, carrier); derived != nil {
+	if derived := f.extract(ctx, carrier); derived != nil {
 		return derived
 	}
 	return ctx

@@ -179,7 +179,12 @@ type ExponentialConfig struct {
 }
 
 func Exponential(cfg ExponentialConfig) Backoff
-func Constant(delay time.Duration, jitter Jitter) Backoff
+type ConstantConfig struct {
+    Delay  time.Duration
+    Jitter Jitter
+    Rand   func(n int64) int64
+}
+func Constant(cfg ConstantConfig) Backoff
 
 type Attempt struct {
     Number int
@@ -221,6 +226,8 @@ var (
     ErrStopped        = errors.New("lifecycle: already stopped")
     ErrNilRunner      = errors.New("lifecycle: runner is nil")
     ErrNilService     = errors.New("lifecycle: service is nil")
+    // ErrUnexpectedExit: Run returned nil before Shutdown, which is a fault.
+    ErrUnexpectedExit = errors.New("lifecycle: runner exited before shutdown")
 )
 
 type Service interface {
@@ -243,13 +250,15 @@ func (g *Gate) Shutdown(ctx context.Context) error
 func (g *Gate) Stopped() bool
 
 // Adapt wraps a Runner as a Service with fatal-error escalation (compatible
-// with uber/fx hooks or lifecycle.Group).
+// with uber/fx hooks or lifecycle.Group). An early nil return escalates as
+// ErrUnexpectedExit; a Run error during draining is returned by Shutdown.
 func Adapt(name string, runner Runner, opts ...AdaptOption) Service
 func WithOnFatal(fn func(name string, err error)) AdaptOption
 func WithRunContext(fn func() context.Context) AdaptOption
 
 // Group starts entries in order, rolls back partial startups, shuts down in
-// reverse order (LIFO), and escalates fatal Runner errors.
+// reverse order (LIFO), and escalates fatal Runner errors. A failed Start is
+// terminal: the Group cannot be started again.
 func NewGroup(opts ...GroupOption) *Group
 func WithShutdownTimeout(d time.Duration) GroupOption
 func WithGroupOnFatal(fn func(name string, err error)) GroupOption
@@ -280,10 +289,7 @@ type Propagator interface {
     Inject(ctx context.Context, carrier Carrier)
     Extract(ctx context.Context, carrier Carrier) context.Context
 }
-type PropagatorFunc struct {
-    InjectFunc  func(ctx context.Context, carrier Carrier)
-    ExtractFunc func(ctx context.Context, carrier Carrier) context.Context
-}
+func NewPropagator(inject func(context.Context, Carrier), extract func(context.Context, Carrier) context.Context) Propagator
 func NopPropagator() Propagator
 func MultiPropagator(propagators ...Propagator) Propagator
 func Inject(ctx context.Context, propagator Propagator, carrier Carrier)
@@ -307,7 +313,7 @@ type Observer interface {
 }
 type ObserverFunc func(ctx context.Context, op Operation) (context.Context, func(Result))
 func NopObserver() Observer
-func Multi(observers ...Observer) Observer
+func MultiObserver(observers ...Observer) Observer
 func Start(ctx context.Context, observer Observer, op Operation) (context.Context, func(Result))
 ```
 
@@ -321,20 +327,20 @@ aggregators (projectors, forwarders, generic middleware) implement the
 non-generic `Handler` interface directly.** No multi-parameter pointer tricks,
 no `init()` global registration.
 
-- **`event`**: `event.NewHandler[E event.Event](fn func(context.Context, E)) (Handler, error)`.
+- **`event`**: `event.NewHandler[E event.Event](fn func(context.Context, E)) (Handler, error)` (accepts both `E` and `*E` at dispatch) and `event.Bind[E event.Event](sub Subscriber, fn func(context.Context, E)) error`; `Subscriber.Subscribe(Handler) error`.
 - **`event/outbox`**:
   - `outbox.NewHandler[E event.Event](name string, fn func(context.Context, E) error, opts ...HandlerOption) (Handler, error)`
-  - `outbox.Subscribe[E event.Event](ob *Outbox, name string, fn func(context.Context, E) error, opts ...HandlerOption) error` (idempotent registration when same `Kind` binds the same Go type; `ErrDuplicateKind` on conflicting Go type)
+  - `outbox.Bind[E event.Event](ob *Outbox, name string, fn func(context.Context, E) error, opts ...HandlerOption) error` (idempotent registration when same `Kind` binds the same Go type; `ErrDuplicateKind` on conflicting Go type)
   - `outbox.HandleFunc`, `outbox.Middleware`, `outbox.Chain`, `outbox.WithMiddleware`.
 - **`message`**:
   - `message.NewHandler[P proto.Message](fn func(context.Context, Message, P) error, opts ...HandlerOption) (Handler, error)` (`WithKind`, `WithMiddleware`; validates concrete protobuf pointer at construction; rejects unexpected runtime type with `ErrPermanent`)
   - `message.Bind[P proto.Message](registry *PayloadRegistry, subscriber Subscriber, fn func(context.Context, Message, P) error, opts ...HandlerOption) error`
-  - `message.WithTrace`, `message.Propagating`, `message.Observing`.
+  - `message.WithTrace`, `message.PropagatingPublisher` (producer), `message.Propagating` (consumer), `message.Observing`.
 - **`task`**:
   - `task.RegisterSchema[T any](r *SchemaRegistry, def Definition) error` (`T` is a concrete non-pointer value type; allocates `new(T)` cleanly for both JSON structs and protobuf structs)
-  - `task.NewHandler[T any](kind Kind, fn func(context.Context, Task, *T) error, opts ...HandlerOption) (Handler, error)` (`WithCodec`, `WithMiddleware`)
+  - `task.NewHandler[T any](kind Kind, fn func(context.Context, Task, *T) error, opts ...HandlerOption) (Handler, error)` (`WithDecodeCodec`, `WithMiddleware`)
   - `task.Bind[T any](registry *SchemaRegistry, registrar Registrar, def Definition, fn func(context.Context, Task, *T) error, opts ...HandlerOption) error`
-  - `task.WithTrace`, `task.Propagating`, `task.Observing`.
+  - `task.WithTrace`, `task.PropagatingEnqueuer` (producer), `task.Propagating` (consumer), `task.Observing`.
 
 ---
 
@@ -353,11 +359,27 @@ and read-side reliability loop, each with a `<pkg>test` in-memory store and
 ### Key Safety Invariants
 
 - **`message/inbox`**:
+  - `New(store, tx)` requires the `Transactor` of the store's database.
   - `Within` wraps `Store.Record` + `fn` in `tx.Within`, short-circuiting on
     `ErrDuplicate` (which must leave the transaction usable and committable) and
-    rolling back the inbox row on `fn` failure.
-  - `JoinTx` joins an existing transaction so callers avoid `transaction.ErrNested`.
+    rolling back the inbox row on `fn` failure; it returns
+    `(duplicate bool, err error)`.
+  - `JoinTx` joins an existing transaction so callers avoid `transaction.ErrNested`,
+    and also reports `duplicate`, so the use case skips its later writes. Its
+    error must reach the caller's `Within`: on PostgreSQL a failed statement
+    aborts the whole transaction, which is also why `WithinOrJoin` stays off
+    `transaction.Transactor`.
+  - `Middleware` fails a message without an ID, or an empty consumer, with
+    `message.ErrPermanent`.
 - **`idempotency`**:
+  - Every entry point takes an `idempotency.Request{Scope, Key, Fingerprint}`;
+    `ExecuteWithin` / `DoWithin` use the `Transactor` given by
+    `WithTransactor` (`ErrNilTransactor` without one).
+  - `fn` runs under a deadline no later than the lease's `LeaseUntil`; when
+    `fn`'s ctx ended (deadline or caller cancel) or `fn` returns
+    `ErrOutcomeUnknown`, the outcome is unknown and the lease stays held.
+    `Do` failing to encode a response after `fn` succeeded also keeps the
+    lease, with `ErrOutcomeUnknown`.
   - `ExecuteWithin` / `DoWithin` acquire the `in_progress` lease outside the
     write transaction and call `Store.Complete` inside `tx.Within`, committing
     business state and `StatusCompleted` + response snapshot atomically.
@@ -369,6 +391,6 @@ and read-side reliability loop, each with a `<pkg>test` in-memory store and
     database commit succeeded, the next retry immediately replays the stored
     response; if it rolled back, a retry reclaims the record once the lease
     expires.
-  - `Do(ctx, guard, ...)` and `DoWithin(ctx, guard, tx, ...)` follow Go's
+  - `Do(ctx, guard, req, fn)` and `DoWithin(ctx, guard, req, fn)` follow Go's
     `ctx`-first parameter convention and encode JSON responses (protobuf callers
     use `ExecuteWithin` + `FingerprintBytes`).

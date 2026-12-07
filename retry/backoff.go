@@ -128,16 +128,26 @@ type constantBackoff struct {
 	randFn func(int64) int64
 }
 
-// Constant returns a Backoff with a fixed base delay and the given Jitter. A
-// non-positive delay always returns 0.
-func Constant(delay time.Duration, jitter Jitter) Backoff {
-	if delay < 0 {
-		delay = 0
+// ConstantConfig configures Constant backoff. Zero values select JitterFull
+// and math/rand/v2; a non-positive Delay always yields 0.
+type ConstantConfig struct {
+	Delay  time.Duration
+	Jitter Jitter
+	// Rand returns a uniform random integer in [0, n) for n > 0. Leave nil to
+	// use math/rand/v2.Int64N; set a deterministic function in unit tests.
+	Rand func(n int64) int64
+}
+
+// Constant returns a Backoff with a fixed base delay and cfg.Jitter.
+func Constant(cfg ConstantConfig) Backoff {
+	randFn := cfg.Rand
+	if randFn == nil {
+		randFn = rand.Int64N
 	}
 	return constantBackoff{
-		delay:  delay,
-		jitter: jitter,
-		randFn: rand.Int64N,
+		delay:  max(cfg.Delay, 0),
+		jitter: cfg.Jitter,
+		randFn: randFn,
 	}
 }
 

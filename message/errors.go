@@ -25,9 +25,10 @@ var (
 	// ErrUnknownKind means PayloadRegistry.Resolve has no factory for the
 	// kind. See "Consuming".
 	ErrUnknownKind = errors.New("message: unknown kind")
-	// ErrDuplicateKind means Bind attempted to register a different payload
-	// Go type for a Kind already registered in the PayloadRegistry.
-	ErrDuplicateKind = errors.New("message: kind is already registered for another payload type")
+	// ErrDuplicateKind means PayloadRegistry.Register got a Kind that already
+	// has a factory, or Bind a different payload Go type for a registered
+	// Kind.
+	ErrDuplicateKind = errors.New("message: kind is already registered")
 	// ErrInvalidPayloadType means a generic type argument P is not a concrete
 	// pointer to a protobuf struct.
 	ErrInvalidPayloadType = errors.New("message: payload type must be a pointer to a protobuf struct")

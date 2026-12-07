@@ -59,6 +59,13 @@
 // such as an aggregate spread over several tables, runs in WithinOrJoin: it
 // joins the caller's transaction, or opens one when there is none.
 //
+// WithinOrJoin belongs to Manager, not to Transactor, on purpose: application
+// code gets Within only. Joined, a failed fn must fail the whole use case,
+// because on some databases, such as PostgreSQL, a failed statement aborts the
+// transaction and every later statement fails until it ends. Code that joins
+// a transaction, such as message/inbox.JoinTx, returns its error to the
+// caller's Within, which must not swallow it.
+//
 // # Conflict and unknown outcome
 //
 // Within returns an error matching one of two sentinels when the transaction

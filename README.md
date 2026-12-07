@@ -110,7 +110,7 @@ See [`docs/architecture.md`](docs/architecture.md) for full layering rules, inva
 | Package | Purpose | Highlights |
 |---|---|---|
 | [`event/inmem`](event/inmem) | Best-effort in-process event dispatch | Per-key ordered worker pool implementing `lifecycle.Service` |
-| [`event/outbox`](event/outbox) | Transactional outbox & relay | Atomic dispatch with aggregate writes, `Subscribe[E]`, `MarkDone`, [`outboxtest`](event/outbox/outboxtest) |
+| [`event/outbox`](event/outbox) | Transactional outbox & relay | Atomic dispatch with aggregate writes, `Bind[E]`, `MarkDone`, [`outboxtest`](event/outbox/outboxtest) |
 | [`message`](message) | Cross-boundary integration messages | Protobuf-first DTOs, `NewHandler[P]`/`Bind[P]`, `Router`, middleware |
 | [`message/inbox`](message/inbox) | Transactional consumer deduplication | `Within`/`JoinTx`/`Middleware`, retention purge, [`inboxtest`](message/inbox/inboxtest) |
 | [`idempotency`](idempotency) | Write-endpoint idempotency guard | Lease-fenced snapshots, SHA-256 `Fingerprint`, `Do`/`DoWithin`, [`idempotencytest`](idempotency/idempotencytest) |

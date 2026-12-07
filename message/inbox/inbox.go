@@ -3,6 +3,7 @@ package inbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -28,8 +29,8 @@ var (
 	ErrEmptyMessageID = errors.New("inbox: message id is empty")
 	// ErrNilStore reports that New received a nil Store.
 	ErrNilStore = errors.New("inbox: store is nil")
-	// ErrNilTransactor reports that New received a nil transaction.Transactor
-	// when Within or Middleware requires one.
+	// ErrNilTransactor reports that New received a nil
+	// transaction.Transactor.
 	ErrNilTransactor = errors.New("inbox: transactor is nil")
 	// ErrNilFunc reports that Within or JoinTx received a nil callback.
 	ErrNilFunc = errors.New("inbox: handler function is nil")
@@ -130,12 +131,14 @@ type Inbox struct {
 
 var _ lifecycle.Runner = (*Inbox)(nil)
 
-// New returns an Inbox backed by store and tx. tx may be nil only if the
-// caller exclusively uses JoinTx and Run. It returns ErrNilStore when store is
-// nil.
+// New returns an Inbox backed by store and tx, the Transactor of the database
+// store keeps its records in. It returns ErrNilStore or ErrNilTransactor.
 func New(store Store, tx transaction.Transactor, opts ...Option) (*Inbox, error) {
 	if store == nil {
 		return nil, ErrNilStore
+	}
+	if tx == nil {
+		return nil, ErrNilTransactor
 	}
 	cfg := defaultConfig()
 	for _, opt := range opts {
@@ -151,24 +154,16 @@ func New(store Store, tx transaction.Transactor, opts ...Option) (*Inbox, error)
 }
 
 // Within runs fn inside one local transaction alongside Store.Record(consumer,
-// messageID). When the message was already processed (ErrDuplicate), Within
-// short-circuits and returns nil without calling fn. When fn returns an error,
-// the transaction rolls back both business writes and the inbox record.
-func (i *Inbox) Within(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (err error) {
-	if i.tx == nil {
-		return ErrNilTransactor
-	}
+// messageID) and reports whether the message was a duplicate. When it was
+// already processed, Within returns (true, nil) without calling fn. When fn
+// returns an error, the transaction rolls back both business writes and the
+// inbox record.
+func (i *Inbox) Within(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (duplicate bool, err error) {
 	if err := validateArgs(consumer, messageID, fn); err != nil {
-		return err
+		return false, err
 	}
 	startedAt := time.Now()
-	obsCtx, end := observe.Start(ctx, i.cfg.observer, observe.Operation{
-		Component: "message.inbox",
-		Action:    "handle",
-		Handler:   consumer,
-		ID:        messageID,
-	})
-	var duplicate bool
+	obsCtx, end := i.observe(ctx, consumer, messageID)
 	panicked := true
 	defer func() {
 		if panicked {
@@ -178,35 +173,30 @@ func (i *Inbox) Within(ctx context.Context, consumer, messageID string, fn func(
 		end(buildResult(err, duplicate, time.Since(startedAt)))
 	}()
 	err = i.tx.Within(obsCtx, func(txCtx context.Context) error {
-		if recErr := i.store.Record(txCtx, consumer, messageID, i.cfg.now()); recErr != nil {
-			if errors.Is(recErr, ErrDuplicate) {
-				duplicate = true
-				return nil
-			}
+		dup, recErr := i.record(txCtx, consumer, messageID)
+		if recErr != nil || dup {
+			duplicate = dup
 			return recErr
 		}
 		return fn(txCtx)
 	})
 	panicked = false
-	return err
+	return duplicate, err
 }
 
-// JoinTx records (consumer, messageID) and runs fn inside a transaction that
-// ctx already carries. When the message was already processed (ErrDuplicate),
-// JoinTx short-circuits and returns nil without calling fn, leaving the
-// caller's transaction active and committable.
-func (i *Inbox) JoinTx(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (err error) {
+// JoinTx records (consumer, messageID) and runs fn inside the transaction ctx
+// already carries, and reports whether the message was a duplicate. When it
+// was already processed, JoinTx returns (true, nil) without calling fn,
+// leaving the caller's transaction active and committable; the caller skips
+// its own writes that belong to processing the message. Return JoinTx's error
+// to the caller's Within instead of swallowing it: on some databases (such as
+// PostgreSQL) a failed statement aborts the whole transaction.
+func (i *Inbox) JoinTx(ctx context.Context, consumer, messageID string, fn func(context.Context) error) (duplicate bool, err error) {
 	if err := validateArgs(consumer, messageID, fn); err != nil {
-		return err
+		return false, err
 	}
 	startedAt := time.Now()
-	obsCtx, end := observe.Start(ctx, i.cfg.observer, observe.Operation{
-		Component: "message.inbox",
-		Action:    "handle",
-		Handler:   consumer,
-		ID:        messageID,
-	})
-	var duplicate bool
+	obsCtx, end := i.observe(ctx, consumer, messageID)
 	panicked := true
 	defer func() {
 		if panicked {
@@ -215,32 +205,54 @@ func (i *Inbox) JoinTx(ctx context.Context, consumer, messageID string, fn func(
 		}
 		end(buildResult(err, duplicate, time.Since(startedAt)))
 	}()
-	if recErr := i.store.Record(obsCtx, consumer, messageID, i.cfg.now()); recErr != nil {
-		if errors.Is(recErr, ErrDuplicate) {
-			duplicate = true
-			panicked = false
-			return nil
-		}
-		err = recErr
+	duplicate, err = i.record(obsCtx, consumer, messageID)
+	if err != nil || duplicate {
 		panicked = false
-		return err
+		return duplicate, err
 	}
 	err = fn(obsCtx)
 	panicked = false
-	return err
+	return false, err
+}
+
+func (i *Inbox) observe(ctx context.Context, consumer, messageID string) (context.Context, func(observe.Result)) {
+	return observe.Start(ctx, i.cfg.observer, observe.Operation{
+		Component: "message.inbox",
+		Action:    "handle",
+		Handler:   consumer,
+		ID:        messageID,
+	})
+}
+
+// record stores (consumer, messageID), reporting a duplicate as true.
+func (i *Inbox) record(ctx context.Context, consumer, messageID string) (bool, error) {
+	err := i.store.Record(ctx, consumer, messageID, i.cfg.now())
+	if errors.Is(err, ErrDuplicate) {
+		return true, nil
+	}
+	return false, err
 }
 
 // Middleware wraps a message.HandleFunc so every delivered message runs inside
-// Inbox.Within(ctx, consumer, msg.ID(), ...). See "Middleware".
+// Inbox.Within(ctx, consumer, msg.ID(), ...). A message without an ID, or an
+// empty consumer, cannot be deduplicated: the middleware fails it with an
+// error matching message.ErrPermanent and ErrEmptyMessageID or
+// ErrEmptyConsumer. Give every handler its own consumer name: two handlers
+// sharing one would see each other's messages as duplicates. See
+// "Middleware".
 func (i *Inbox) Middleware(consumer string) message.Middleware {
 	return func(next message.HandleFunc) message.HandleFunc {
 		return func(ctx context.Context, msg message.Message) error {
 			if next == nil {
 				return message.ErrNilHandler
 			}
-			return i.Within(ctx, consumer, msg.ID(), func(txCtx context.Context) error {
+			if err := validateKey(consumer, msg.ID()); err != nil {
+				return fmt.Errorf("%w: %w", message.ErrPermanent, err)
+			}
+			_, err := i.Within(ctx, consumer, msg.ID(), func(txCtx context.Context) error {
 				return next(txCtx, msg)
 			})
+			return err
 		}
 	}
 }
@@ -283,14 +295,21 @@ func (i *Inbox) purge(ctx context.Context) {
 }
 
 func validateArgs(consumer, messageID string, fn func(context.Context) error) error {
+	if err := validateKey(consumer, messageID); err != nil {
+		return err
+	}
+	if fn == nil {
+		return ErrNilFunc
+	}
+	return nil
+}
+
+func validateKey(consumer, messageID string) error {
 	if consumer == "" {
 		return ErrEmptyConsumer
 	}
 	if messageID == "" {
 		return ErrEmptyMessageID
-	}
-	if fn == nil {
-		return ErrNilFunc
 	}
 	return nil
 }

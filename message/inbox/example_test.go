@@ -17,7 +17,7 @@ func ExampleInbox_Within() {
 
 	handled := 0
 	for range 2 {
-		_ = ib.Within(context.Background(), "billing.invoice", "msg-100", func(context.Context) error {
+		_, _ = ib.Within(context.Background(), "billing.invoice", "msg-100", func(context.Context) error {
 			handled++
 			return nil
 		})

@@ -109,15 +109,16 @@ func DecodePayload(t Task, target any) error {
 
 // DecodePayloadWithCodec decodes task payload into target using codecName. An
 // empty payload leaves target unchanged and returns nil. It returns
-// ErrNilDecodeTarget, ErrEmptyPayloadCodec, ErrUnknownPayloadCodec, or the
-// codec's error wrapped with ErrPermanent; see "Handling".
+// ErrNilDecodeTarget, or wrapped with ErrPermanent, since redelivery cannot
+// fix them, ErrEmptyPayloadCodec, ErrUnknownPayloadCodec, or the codec's
+// error; see "Handling".
 func DecodePayloadWithCodec(t Task, codecName string, target any) error {
 	if isNil(target) {
 		return ErrNilDecodeTarget
 	}
 	codec, err := lookupPayloadCodec(codecName)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrPermanent, err)
 	}
 	if len(t.payload) == 0 {
 		return nil

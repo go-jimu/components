@@ -145,7 +145,7 @@ func fixtureOptions() []outbox.Option {
 	return []outbox.Option{
 		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		outbox.WithPollInterval(5 * time.Millisecond),
-		outbox.WithBackoff(retry.Constant(time.Millisecond, retry.JitterNone)),
+		outbox.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Millisecond, Jitter: retry.JitterNone})),
 	}
 }
 
@@ -615,8 +615,8 @@ func TestCloseWaitsForRunningRecords(t *testing.T) {
 		t.Fatalf("Close returned %v while a record ran", err)
 	case <-time.After(20 * time.Millisecond):
 	}
-	if err := f.dispatch(OrderPaid{OrderID: "o-2"}); !errors.Is(err, event.ErrDispatcherClosed) {
-		t.Fatalf("dispatch after Close = %v, want ErrDispatcherClosed", err)
+	if err := f.dispatch(OrderPaid{OrderID: "o-2"}); err != nil {
+		t.Fatalf("dispatch after Close = %v, want it recorded for another relay", err)
 	}
 	close(release)
 	if err := <-closed; err != nil {
@@ -625,8 +625,8 @@ func TestCloseWaitsForRunningRecords(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Run = %v", err)
 	}
-	if got := f.statuses(); !slices.Equal(got, []outbox.Status{outbox.StatusDone}) {
-		t.Fatalf("statuses %v, want the running record done", got)
+	if got := f.statuses(); !slices.Equal(got, []outbox.Status{outbox.StatusDone, outbox.StatusPending}) {
+		t.Fatalf("statuses %v, want the running record done and the later one pending", got)
 	}
 	if err := f.outbox.Run(context.Background()); err != nil {
 		t.Fatalf("Run after Close = %v, want nil", err)
@@ -634,7 +634,7 @@ func TestCloseWaitsForRunningRecords(t *testing.T) {
 }
 
 func TestCloseDeadlineCancelsRunningRecords(t *testing.T) {
-	f := newFixture(t, outbox.WithBackoff(retry.Constant(time.Hour, retry.JitterNone)))
+	f := newFixture(t, outbox.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Hour, Jitter: retry.JitterNone})))
 	h := newHandler("projector", OrderPaid{}.Kind())
 	started := make(chan struct{})
 	h.fail = func(event.Event, int) error {
@@ -752,10 +752,20 @@ func closeStartsNothingQueued(t *testing.T) {
 	}
 	closed := make(chan error, 1)
 	go func() { closed <- o.Shutdown(context.Background()) }()
+	// Once Close starts, the Relay takes no new records, so a dispatch records
+	// an unleased record.
 	f.waitFor("Close to start", func() bool {
-		return errors.Is(f.manager.Within(context.Background(), func(ctx context.Context) error {
+		if err := f.manager.Within(context.Background(), func(ctx context.Context) error {
 			return o.Dispatch(ctx, OrderPaid{OrderID: "probe"})
-		}), event.ErrDispatcherClosed)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range f.store.Records() {
+			if r.LeaseOwner == "" {
+				return true
+			}
+		}
+		return false
 	})
 	close(gate.open)
 	if err := <-closed; err != nil {
@@ -953,19 +963,19 @@ func TestBestEffortGetsCommittedEvents(t *testing.T) {
 
 func TestTraceCrossesIntoRelay(t *testing.T) {
 	type traceKey struct{}
-	f := newFixture(t, outbox.WithPropagator(observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+	f := newFixture(t, outbox.WithPropagator(observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if id, ok := ctx.Value(traceKey{}).(string); ok {
 				c.Set("trace", id)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if id := c.Get("trace"); id != "" {
 				return context.WithValue(ctx, traceKey{}, id)
 			}
 			return ctx
 		},
-	}))
+	)))
 	h := newHandler("projector", OrderPaid{}.Kind())
 	f.subscribe(h)
 	f.run()
@@ -988,8 +998,10 @@ func TestTraceCrossesIntoRelay(t *testing.T) {
 
 func TestSubscribe(t *testing.T) {
 	f := newFixture(t)
+	if err := f.outbox.Subscribe(nil); !errors.Is(err, outbox.ErrNilHandler) {
+		t.Errorf("Subscribe(nil) = %v, want ErrNilHandler", err)
+	}
 	for name, h := range map[string]outbox.Handler{
-		"nil":          nil,
 		"no name":      newHandler("", OrderPaid{}.Kind()),
 		"no listening": newHandler("projector"),
 	} {
@@ -1092,4 +1104,94 @@ func TestHandleContextEndsWithTheLease(t *testing.T) {
 	if !errors.Is(h.ctxs[0].Err(), context.DeadlineExceeded) || h.deliveries[1].Attempt != 2 {
 		t.Fatalf("first run ended %v, retry attempt %d; want the lease to end it and a second lease to retry", h.ctxs[0].Err(), h.deliveries[1].Attempt)
 	}
+}
+
+// Intent: Shutdown stops the Relay, not the write path: a use case committing
+// after Shutdown still records its events, unleased, for another instance's
+// Relay, instead of failing the business transaction.
+func TestDispatchAfterShutdownIsRecorded(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe(newHandler("projector", OrderPaid{}.Kind()))
+	if err := f.outbox.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.dispatch(OrderPaid{OrderID: "after-shutdown"}); err != nil {
+		t.Fatalf("dispatch after Shutdown = %v, want nil", err)
+	}
+	records := f.store.Records()
+	if len(records) != 1 || records[0].Status != outbox.StatusPending || records[0].LeaseOwner != "" {
+		t.Fatalf("records = %+v, want one pending unleased record", records)
+	}
+}
+
+// startupRaceStore blocks Insert until released and reports the Relay's first
+// Claim, so a test can commit a record built before the Relay ran after its
+// first Claim.
+type startupRaceStore struct {
+	*outboxtest.Store
+	inserting chan struct{}
+	release   chan struct{}
+	claimed   chan struct{}
+	once      sync.Once
+}
+
+func (s *startupRaceStore) Insert(ctx context.Context, records []outbox.Record) error {
+	close(s.inserting)
+	<-s.release
+	return s.Store.Insert(ctx, records)
+}
+
+func (s *startupRaceStore) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Record, error) {
+	records, err := s.Store.Claim(ctx, req)
+	s.once.Do(func() { close(s.claimed) })
+	return records, err
+}
+
+// Intent: a record built while the Relay was not yet running, and committed
+// after its first Claim, runs without waiting for the next poll.
+func TestRecordCommittedDuringRelayStartupRunsWithoutPolling(t *testing.T) {
+	f := newFixture(t)
+	store := &startupRaceStore{
+		Store:     f.store,
+		inserting: make(chan struct{}),
+		release:   make(chan struct{}),
+		claimed:   make(chan struct{}),
+	}
+	registry := outbox.NewRegistry()
+	if err := outbox.Register[OrderPaid](registry); err != nil {
+		t.Fatal(err)
+	}
+	o, err := outbox.New(store, registry, append(fixtureOptions(), outbox.WithPollInterval(time.Hour))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHandler("projector", OrderPaid{}.Kind())
+	if err := o.Subscribe(h); err != nil {
+		t.Fatal(err)
+	}
+
+	committed := make(chan error, 1)
+	go func() {
+		committed <- f.manager.Within(context.Background(), func(ctx context.Context) error {
+			return o.Dispatch(ctx, OrderPaid{OrderID: "startup"})
+		})
+	}()
+	<-store.inserting // records are built: the Relay is not running yet
+
+	done := make(chan error, 1)
+	go func() { done <- o.Run(context.Background()) }()
+	t.Cleanup(func() {
+		if err := o.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+	<-store.claimed // the first Claim ran before the record committed
+	close(store.release)
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t, 1)
 }

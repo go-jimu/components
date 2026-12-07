@@ -28,7 +28,7 @@ func NewRegistry() *Registry {
 
 // Register adds event type T under the Kind its zero value reports. Calling
 // Register again with the exact same Go type T is idempotent so multiple
-// handlers may register via Subscribe[T] independently; registering a
+// handlers may register via Bind[T] independently; registering a
 // different Go type under the same Kind returns ErrDuplicateKind. It returns
 // ErrInvalidEvent wrapped when the Kind is empty, the zero value cannot report
 // it, or only *T has a Validate method. See "Events".

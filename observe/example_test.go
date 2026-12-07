@@ -9,20 +9,20 @@ import (
 
 type traceIDKey struct{}
 
-func ExamplePropagatorFunc() {
-	prop := observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+func ExampleNewPropagator() {
+	prop := observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if id, ok := ctx.Value(traceIDKey{}).(string); ok {
 				c.Set("traceparent", id)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if id := c.Get("traceparent"); id != "" {
 				return context.WithValue(ctx, traceIDKey{}, id)
 			}
 			return ctx
 		},
-	}
+	)
 
 	carrier := observe.Carrier{}
 	prop.Inject(context.WithValue(context.Background(), traceIDKey{}, "00-trace-1"), carrier)

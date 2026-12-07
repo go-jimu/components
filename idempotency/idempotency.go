@@ -64,8 +64,8 @@ var (
 	ErrNilStore = errors.New("idempotency: store is nil")
 	// ErrNilGuard reports that Do or DoWithin received a nil Guard.
 	ErrNilGuard = errors.New("idempotency: guard is nil")
-	// ErrNilTransactor reports that ExecuteWithin or DoWithin received a nil
-	// transaction.Transactor.
+	// ErrNilTransactor reports that ExecuteWithin or DoWithin ran on a Guard
+	// built without WithTransactor.
 	ErrNilTransactor = errors.New("idempotency: transactor is nil")
 	// ErrNilFunc reports that Execute, ExecuteWithin, Do, or DoWithin received
 	// a nil function.
@@ -73,7 +73,28 @@ var (
 	// ErrInvalidOutcome reports that Store.Acquire returned an unknown
 	// AcquireOutcome value.
 	ErrInvalidOutcome = errors.New("idempotency: store returned invalid acquire outcome")
+
+	// ErrOutcomeUnknown marks a failure after which the write may or may not
+	// have taken effect, such as a gateway timeout from an external call. fn
+	// wraps it to keep the lease held until it expires instead of releasing it
+	// for an immediate, possibly duplicate, retry. It aliases
+	// transaction.ErrOutcomeUnknown, so an unknown commit outcome matches it
+	// too. See "State machine".
+	ErrOutcomeUnknown = transaction.ErrOutcomeUnknown
 )
+
+// Request identifies one idempotent request: the Key the client sent, scoped
+// to an operation, and the Fingerprint of the request parameters (see
+// Fingerprint and FingerprintBytes).
+type Request struct {
+	// Scope names the protected operation, such as "payment.charge".
+	Scope string
+	// Key is the client's idempotency key.
+	Key string
+	// Fingerprint digests the request parameters; reusing Key with another
+	// Fingerprint returns ErrFingerprintMismatch.
+	Fingerprint string
+}
 
 // Record holds the persisted state of one (Scope, Key) idempotency entry.
 type Record struct {
@@ -144,6 +165,7 @@ type Store interface {
 type Option func(*config)
 
 type config struct {
+	tx            transaction.Transactor
 	owner         string
 	lease         time.Duration
 	ttl           time.Duration
@@ -161,6 +183,15 @@ func defaultConfig() config {
 		logger:        slog.Default(),
 		observer:      observe.NopObserver(),
 		now:           time.Now,
+	}
+}
+
+// WithTransactor sets the Transactor of the database the Store keeps its
+// records in, which ExecuteWithin and DoWithin run fn in. Without it they
+// return ErrNilTransactor.
+func WithTransactor(tx transaction.Transactor) Option {
+	return func(c *config) {
+		c.tx = tx
 	}
 }
 
@@ -262,26 +293,24 @@ func New(store Store, opts ...Option) (*Guard, error) {
 	}, nil
 }
 
-// Execute runs fn once under (scope, key, fingerprint) outside any local
-// database transaction and persists the returned bytes as the replay snapshot.
-// If fn panics, Execute records observe.OutcomePanic and keeps the in-progress
-// lease held until it expires because an external side effect may already have
-// occurred. See "Usage" and "State machine".
+// Execute runs fn once for req outside any local database transaction and
+// persists the returned bytes as the replay snapshot. fn's ctx ends no later
+// than the lease. When fn fails, Execute releases the lease for an immediate
+// retry unless the outcome is unknown: fn's error matches ErrOutcomeUnknown,
+// or fn's ctx ended (the lease deadline or the caller's cancellation), since
+// an external side effect may already have occurred. Then the lease stays held
+// until it expires and the returned error matches ErrOutcomeUnknown. A panic
+// in fn keeps the lease held too. See "Usage" and "State machine".
 func (g *Guard) Execute(
 	ctx context.Context,
-	scope, key, fingerprint string,
+	req Request,
 	fn func(context.Context) ([]byte, error),
 ) (response []byte, replayed bool, err error) {
-	if err := validateArgs(scope, key, fn); err != nil {
+	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
 	}
 	startedAt := time.Now()
-	obsCtx, end := observe.Start(ctx, g.cfg.observer, observe.Operation{
-		Component: "idempotency",
-		Action:    "execute",
-		Scope:     scope,
-		Key:       key,
-	})
+	obsCtx, end := g.observe(ctx, req)
 	var result observe.Result
 	panicked := true
 	defer func() {
@@ -294,45 +323,21 @@ func (g *Guard) Execute(
 		end(result)
 	}()
 
-	now := g.cfg.now()
-	leaseUntil := now.Add(g.cfg.lease)
-	acq, err := g.store.Acquire(obsCtx, AcquireRequest{
-		Scope:       scope,
-		Key:         key,
-		Fingerprint: fingerprint,
-		Owner:       g.cfg.owner,
-		Now:         now,
-		LeaseUntil:  leaseUntil,
-		ExpiresAt:   g.acquireExpiresAt(now),
-	})
-	if err != nil {
-		result = classifyErr(err)
+	acq, workDeadline, done, resp, replayed, err := g.acquire(obsCtx, req, &result)
+	if done {
 		panicked = false
-		return nil, false, err
-	}
-	switch acq.Outcome {
-	case AcquireNew:
-		// Acquired lease; run fn below.
-	case AcquireCompleted:
-		result = observe.Result{Outcome: observe.OutcomeDuplicate}
-		panicked = false
-		return append([]byte(nil), acq.Record.Response...), true, nil
-	case AcquireInProgress:
-		result = observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress}
-		panicked = false
-		return nil, false, ErrInProgress
-	default:
-		result = observe.Result{Outcome: observe.OutcomeError, Err: ErrInvalidOutcome}
-		panicked = false
-		return nil, false, ErrInvalidOutcome
+		return resp, replayed, err
 	}
 
-	workCtx, cancel := context.WithTimeout(obsCtx, g.cfg.lease)
+	workCtx, cancel := context.WithDeadline(obsCtx, workDeadline)
 	defer cancel()
 
 	resp, fnErr := fn(workCtx)
 	if fnErr != nil {
-		if !errors.Is(fnErr, transaction.ErrOutcomeUnknown) {
+		if !errors.Is(fnErr, ErrOutcomeUnknown) && workCtx.Err() != nil {
+			fnErr = errors.Join(ErrOutcomeUnknown, fnErr)
+		}
+		if !errors.Is(fnErr, ErrOutcomeUnknown) {
 			g.release(obsCtx, acq.Lease)
 		}
 		result = classifyErr(fnErr)
@@ -352,30 +357,26 @@ func (g *Guard) Execute(
 	return append([]byte(nil), resp...), false, nil
 }
 
-// ExecuteWithin runs fn inside tx.Within and commits Store.Complete in the SAME
-// transaction, guaranteeing atomic recovery from transaction.ErrOutcomeUnknown.
-// If fn panics before commit begins, tx.Within rolls back the transaction and
-// ExecuteWithin releases the lease so the caller can retry immediately. See
-// "Transactions and ErrOutcomeUnknown".
+// ExecuteWithin runs fn inside the Guard's Transactor (see WithTransactor) and
+// commits Store.Complete in the SAME transaction, guaranteeing atomic recovery
+// from ErrOutcomeUnknown. fn's ctx ends no later than the lease. If fn fails or
+// panics before commit begins, the transaction rolls back and ExecuteWithin
+// releases the lease so the caller can retry immediately. See "Transactions
+// and ErrOutcomeUnknown".
 func (g *Guard) ExecuteWithin(
 	ctx context.Context,
-	tx transaction.Transactor,
-	scope, key, fingerprint string,
+	req Request,
 	fn func(context.Context) ([]byte, error),
 ) (response []byte, replayed bool, err error) {
+	tx := g.cfg.tx
 	if tx == nil {
 		return nil, false, ErrNilTransactor
 	}
-	if err := validateArgs(scope, key, fn); err != nil {
+	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
 	}
 	startedAt := time.Now()
-	obsCtx, end := observe.Start(ctx, g.cfg.observer, observe.Operation{
-		Component: "idempotency",
-		Action:    "execute",
-		Scope:     scope,
-		Key:       key,
-	})
+	obsCtx, end := g.observe(ctx, req)
 	var (
 		result     observe.Result
 		acq        AcquireResult
@@ -397,43 +398,15 @@ func (g *Guard) ExecuteWithin(
 		end(result)
 	}()
 
-	now := g.cfg.now()
-	leaseUntil := now.Add(g.cfg.lease)
-	acq, err = g.store.Acquire(obsCtx, AcquireRequest{
-		Scope:       scope,
-		Key:         key,
-		Fingerprint: fingerprint,
-		Owner:       g.cfg.owner,
-		Now:         now,
-		LeaseUntil:  leaseUntil,
-		ExpiresAt:   g.acquireExpiresAt(now),
-	})
-	if err != nil {
-		result = classifyErr(err)
+	acq, workDeadline, done, resp, replayed, err := g.acquire(obsCtx, req, &result)
+	if done {
 		panicked = false
-		return nil, false, err
-	}
-	switch acq.Outcome {
-	case AcquireNew:
-		// Acquired lease; run tx.Within below.
-	case AcquireCompleted:
-		result = observe.Result{Outcome: observe.OutcomeDuplicate}
-		panicked = false
-		return append([]byte(nil), acq.Record.Response...), true, nil
-	case AcquireInProgress:
-		result = observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress}
-		panicked = false
-		return nil, false, ErrInProgress
-	default:
-		result = observe.Result{Outcome: observe.OutcomeError, Err: ErrInvalidOutcome}
-		panicked = false
-		return nil, false, ErrInvalidOutcome
+		return resp, replayed, err
 	}
 
-	workCtx, cancel := context.WithTimeout(obsCtx, g.cfg.lease)
+	workCtx, cancel := context.WithDeadline(obsCtx, workDeadline)
 	defer cancel()
 
-	var resp []byte
 	txErr := tx.Within(workCtx, func(txCtx context.Context) error {
 		panicking := true
 		defer func() {
@@ -454,7 +427,7 @@ func (g *Guard) ExecuteWithin(
 	if txErr != nil {
 		// On ErrOutcomeUnknown the commit may already have persisted
 		// StatusCompleted or still be in flight; never release the lease.
-		if !errors.Is(txErr, transaction.ErrOutcomeUnknown) {
+		if !errors.Is(txErr, ErrOutcomeUnknown) {
 			g.release(obsCtx, acq.Lease)
 		}
 		result = classifyErr(txErr)
@@ -466,13 +439,63 @@ func (g *Guard) ExecuteWithin(
 	return append([]byte(nil), resp...), false, nil
 }
 
+func (g *Guard) observe(ctx context.Context, req Request) (context.Context, func(observe.Result)) {
+	return observe.Start(ctx, g.cfg.observer, observe.Operation{
+		Component: "idempotency",
+		Action:    "execute",
+		Scope:     req.Scope,
+		Key:       req.Key,
+	})
+}
+
+// acquire takes the lease for req. When done is true the call is finished
+// (replay, in progress, or an error) with resp, replayed, and err, and result
+// is set; otherwise fn runs under acq.Lease until workDeadline, which is no
+// later than the stored LeaseUntil on a real clock.
+func (g *Guard) acquire(ctx context.Context, req Request, result *observe.Result) (
+	acq AcquireResult, workDeadline time.Time, done bool, resp []byte, replayed bool, err error,
+) {
+	// Taken before LeaseUntil, so fn stops before another caller may reclaim
+	// the lease. Real time, so a test clock (WithClock) cannot expire it.
+	workDeadline = time.Now().Add(g.cfg.lease)
+	now := g.cfg.now()
+	acq, err = g.store.Acquire(ctx, AcquireRequest{
+		Scope:       req.Scope,
+		Key:         req.Key,
+		Fingerprint: req.Fingerprint,
+		Owner:       g.cfg.owner,
+		Now:         now,
+		LeaseUntil:  now.Add(g.cfg.lease),
+		ExpiresAt:   g.acquireExpiresAt(now),
+	})
+	if err != nil {
+		*result = classifyErr(err)
+		return acq, workDeadline, true, nil, false, err
+	}
+	switch acq.Outcome {
+	case AcquireNew:
+		return acq, workDeadline, false, nil, false, nil
+	case AcquireCompleted:
+		*result = observe.Result{Outcome: observe.OutcomeDuplicate}
+		return acq, workDeadline, true, append([]byte(nil), acq.Record.Response...), true, nil
+	case AcquireInProgress:
+		*result = observe.Result{Outcome: observe.OutcomeConflict, Err: ErrInProgress}
+		return acq, workDeadline, true, nil, false, ErrInProgress
+	default:
+		*result = observe.Result{Outcome: observe.OutcomeError, Err: ErrInvalidOutcome}
+		return acq, workDeadline, true, nil, false, ErrInvalidOutcome
+	}
+}
+
 // Do runs a typed non-transactional operation through Guard.Execute, encoding
-// Res as JSON for the replay snapshot. For protobuf or custom binary payloads,
-// use Guard.Execute directly.
+// Res as JSON for the replay snapshot. fn's side effect has already happened
+// when Res fails to encode, so that error matches ErrOutcomeUnknown and keeps
+// the lease held. For protobuf or custom binary payloads, use Guard.Execute
+// directly.
 func Do[Res any](
 	ctx context.Context,
 	g *Guard,
-	scope, key, fingerprint string,
+	req Request,
 	fn func(context.Context) (Res, error),
 ) (Res, bool, error) {
 	var zero Res
@@ -482,12 +505,16 @@ func Do[Res any](
 	if fn == nil {
 		return zero, false, ErrNilFunc
 	}
-	raw, replayed, err := g.Execute(ctx, scope, key, fingerprint, func(execCtx context.Context) ([]byte, error) {
+	raw, replayed, err := g.Execute(ctx, req, func(execCtx context.Context) ([]byte, error) {
 		val, fnErr := fn(execCtx)
 		if fnErr != nil {
 			return nil, fnErr
 		}
-		return json.Marshal(val)
+		data, encErr := json.Marshal(val)
+		if encErr != nil {
+			return nil, fmt.Errorf("%w: idempotency: encode response: %w", ErrOutcomeUnknown, encErr)
+		}
+		return data, nil
 	})
 	if err != nil {
 		return zero, false, err
@@ -496,13 +523,13 @@ func Do[Res any](
 }
 
 // DoWithin runs a typed transactional operation through Guard.ExecuteWithin,
-// encoding Res as JSON for the replay snapshot. For protobuf or custom binary
-// payloads, use Guard.ExecuteWithin directly.
+// encoding Res as JSON for the replay snapshot. A response that fails to
+// encode rolls the transaction back and releases the lease. For protobuf or
+// custom binary payloads, use Guard.ExecuteWithin directly.
 func DoWithin[Res any](
 	ctx context.Context,
 	g *Guard,
-	tx transaction.Transactor,
-	scope, key, fingerprint string,
+	req Request,
 	fn func(context.Context) (Res, error),
 ) (Res, bool, error) {
 	var zero Res
@@ -512,12 +539,16 @@ func DoWithin[Res any](
 	if fn == nil {
 		return zero, false, ErrNilFunc
 	}
-	raw, replayed, err := g.ExecuteWithin(ctx, tx, scope, key, fingerprint, func(txCtx context.Context) ([]byte, error) {
+	raw, replayed, err := g.ExecuteWithin(ctx, req, func(txCtx context.Context) ([]byte, error) {
 		val, fnErr := fn(txCtx)
 		if fnErr != nil {
 			return nil, fnErr
 		}
-		return json.Marshal(val)
+		data, encErr := json.Marshal(val)
+		if encErr != nil {
+			return nil, fmt.Errorf("idempotency: encode response: %w", encErr)
+		}
+		return data, nil
 	})
 	if err != nil {
 		return zero, false, err
@@ -604,11 +635,11 @@ func (g *Guard) release(ctx context.Context, lease Lease) {
 	}
 }
 
-func validateArgs(scope, key string, fn func(context.Context) ([]byte, error)) error {
-	if scope == "" {
+func validateArgs(req Request, fn func(context.Context) ([]byte, error)) error {
+	if req.Scope == "" {
 		return ErrEmptyScope
 	}
-	if key == "" {
+	if req.Key == "" {
 		return ErrEmptyKey
 	}
 	if fn == nil {

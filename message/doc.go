@@ -32,17 +32,19 @@
 //
 // # Publishing
 //
-// Build the message at the publication boundary and publish it, optionally
-// carrying trace headers with WithTrace:
+// Build the message at the publication boundary and publish it:
 //
 //	payload := &userv1.UserRegisteredV1{UserId: user.ID}
-//	msg, err := message.New(message.KindOf(payload), payload,
-//		message.WithKey(user.ID),
-//		message.WithTrace(ctx, propagator))
+//	msg, err := message.New(message.KindOf(payload), payload, message.WithKey(user.ID))
 //	if err != nil {
 //		return err
 //	}
 //	return publisher.Publish(ctx, msg)
+//
+// Runtime composition wraps the provider's Publisher once with
+// PropagatingPublisher(pub, propagator), so every message carries the trace of
+// its Publish ctx without each publish site passing WithTrace. A header the
+// message already carries, such as one set by WithTrace, wins.
 //
 // # Consuming
 //

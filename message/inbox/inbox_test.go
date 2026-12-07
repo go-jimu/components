@@ -111,18 +111,13 @@ func TestInboxJoinTx(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &inboxtest.Store{Manager: manager}
-	ib, err := inbox.New(store, nil)
+	ib, err := inbox.New(store, manager)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Calling Within without transactor fails explicitly.
-	if err := ib.Within(context.Background(), "c", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrNilTransactor) {
-		t.Fatalf("Within without tx = %v, want ErrNilTransactor", err)
-	}
-
 	// Calling JoinTx outside a transaction fails with ErrNoTransaction.
-	if err := ib.JoinTx(context.Background(), "c", "m1", func(context.Context) error { return nil }); !errors.Is(err, transaction.ErrNoTransaction) {
+	if _, err := ib.JoinTx(context.Background(), "c", "m1", func(context.Context) error { return nil }); !errors.Is(err, transaction.ErrNoTransaction) {
 		t.Fatalf("JoinTx outside tx = %v, want ErrNoTransaction", err)
 	}
 
@@ -130,10 +125,11 @@ func TestInboxJoinTx(t *testing.T) {
 	var count int
 	for range 2 {
 		err := manager.Within(context.Background(), func(txCtx context.Context) error {
-			return ib.JoinTx(txCtx, "consumer-a", "msg-1", func(context.Context) error {
+			_, err := ib.JoinTx(txCtx, "consumer-a", "msg-1", func(context.Context) error {
 				count++
 				return nil
 			})
+			return err
 		})
 		if err != nil {
 			t.Fatalf("Within/JoinTx: %v", err)
@@ -158,16 +154,16 @@ func TestInboxValidationAndPanicObservation(t *testing.T) {
 	})
 	ib, _ := inbox.New(&inboxtest.Store{Manager: manager}, manager, inbox.WithObserver(obs))
 
-	if err := ib.Within(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
+	if _, err := ib.Within(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
 		t.Fatalf("empty consumer = %v, want ErrEmptyConsumer", err)
 	}
-	if err := ib.Within(context.Background(), "c", "", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyMessageID) {
+	if _, err := ib.Within(context.Background(), "c", "", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyMessageID) {
 		t.Fatalf("empty messageID = %v, want ErrEmptyMessageID", err)
 	}
-	if err := ib.Within(context.Background(), "c", "m1", nil); !errors.Is(err, inbox.ErrNilFunc) {
+	if _, err := ib.Within(context.Background(), "c", "m1", nil); !errors.Is(err, inbox.ErrNilFunc) {
 		t.Fatalf("nil fn = %v, want ErrNilFunc", err)
 	}
-	if err := ib.JoinTx(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
+	if _, err := ib.JoinTx(context.Background(), "", "m1", func(context.Context) error { return nil }); !errors.Is(err, inbox.ErrEmptyConsumer) {
 		t.Fatalf("JoinTx empty consumer = %v", err)
 	}
 	if err := ib.Middleware("c")(nil)(context.Background(), message.Message{}); !errors.Is(err, message.ErrNilHandler) {
@@ -175,12 +171,12 @@ func TestInboxValidationAndPanicObservation(t *testing.T) {
 	}
 
 	// Permanent and conflict outcomes classify accurately.
-	if err := ib.Within(context.Background(), "c", "perm-1", func(context.Context) error {
+	if _, err := ib.Within(context.Background(), "c", "perm-1", func(context.Context) error {
 		return message.ErrPermanent
 	}); !errors.Is(err, message.ErrPermanent) {
 		t.Fatalf("permanent err = %v", err)
 	}
-	if err := ib.Within(context.Background(), "c", "conflict-1", func(context.Context) error {
+	if _, err := ib.Within(context.Background(), "c", "conflict-1", func(context.Context) error {
 		return transaction.ErrConflict
 	}); !errors.Is(err, transaction.ErrConflict) {
 		t.Fatalf("conflict err = %v", err)
@@ -190,7 +186,7 @@ func TestInboxValidationAndPanicObservation(t *testing.T) {
 	var rec1 any
 	func() {
 		defer func() { rec1 = recover() }()
-		_ = ib.Within(context.Background(), "c", "panic-1", func(context.Context) error {
+		_, _ = ib.Within(context.Background(), "c", "panic-1", func(context.Context) error {
 			panic("within-boom")
 		})
 	}()
@@ -202,9 +198,10 @@ func TestInboxValidationAndPanicObservation(t *testing.T) {
 	func() {
 		defer func() { rec2 = recover() }()
 		_ = manager.Within(context.Background(), func(txCtx context.Context) error {
-			return ib.JoinTx(txCtx, "c", "panic-2", func(context.Context) error {
+			_, err := ib.JoinTx(txCtx, "c", "panic-2", func(context.Context) error {
 				panic("jointx-boom")
 			})
+			return err
 		})
 	}()
 	if rec2 != "jointx-boom" {
@@ -252,7 +249,7 @@ func TestInboxRunPurgesAndShutsDown(t *testing.T) {
 	}
 
 	// Insert an old record.
-	if err := ib.Within(context.Background(), "c", "old-msg", func(context.Context) error { return nil }); err != nil {
+	if _, err := ib.Within(context.Background(), "c", "old-msg", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if store.Count() != 1 {

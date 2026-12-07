@@ -72,6 +72,8 @@ func (r *relay) run() {
 			return
 		case records := <-o.hints:
 			r.startAll(records)
+		case <-o.nudge:
+			r.claim()
 		case <-poll.C:
 			r.claim()
 		case <-purge.C:

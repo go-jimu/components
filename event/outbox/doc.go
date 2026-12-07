@@ -24,7 +24,7 @@
 //	ob, err := outbox.New(store, registry,     // store from a technology adapter
 //		outbox.WithOwner(podName),
 //		outbox.WithBestEffort(inmemDispatcher))
-//	_ = outbox.Subscribe(ob, "projector", handleOrderPaid) // one-step register + subscribe
+//	_ = outbox.Bind(ob, "projector", handleOrderPaid) // one-step register + subscribe
 //	go ob.Run(ctx)                                         // or supervise via lifecycle.Adapt
 //	...
 //	_ = ob.Shutdown(shutdownCtx)                           // see "Shutdown"
@@ -68,13 +68,15 @@
 //     listens to whose Validate fails, see "Events";
 //   - ErrUnregisteredKind wrapped for an event a must-run handler listens to
 //     whose type is not registered, see "Events";
-//   - ErrDispatchAfterFlush, as above;
-//   - event.ErrDispatcherClosed after Shutdown.
+//   - ErrDispatchAfterFlush, as above.
+//
+// DispatchAll keeps working after Shutdown: the events are recorded unleased,
+// for the Relay of another instance or of the next run.
 //
 // # Handlers
 //
 // Choose how to implement a must-run handler by cardinality:
-//   - Single-event handlers: prefer Subscribe[E] (one-step registration +
+//   - Single-event handlers: prefer Bind[E] (one-step registration +
 //     subscription) or NewHandler[E], which derive Kind and enforce type
 //     safety at compile time.
 //   - Multi-event handlers (such as read-model projectors or forwarders):
@@ -152,6 +154,13 @@
 // lease expires: a handler that honors ctx returns, and the record is
 // retried. Size WithLease above the time the slowest record takes to run.
 //
+// Attempts, and the Delivery's Attempt, count the leases taken on a record,
+// not the runs of its handler: they fence a lease, so they only grow. A
+// record released unstarted at Shutdown keeps its count, and its next
+// failure backs off one step further. A Claim that Shutdown cancels after
+// the store committed it leaves its records leased but unrun until the lease
+// expires; Shutdown does not wait for a hung store.
+//
 // # Relay
 //
 // Run is the Relay. At start it puts the failed records of its subscribed
@@ -189,9 +198,9 @@
 //
 // Call Shutdown after the servers and workers that dispatch have finished; do
 // not cancel Run's ctx for graceful shutdown (see lifecycle.Runner). Shutdown
-// rejects further dispatches with event.ErrDispatcherClosed, cancels polling
-// immediately, releases handed-over records not yet started, and waits for
-// running records. If ctx ends first, Shutdown cancels the running handler
+// cancels polling immediately, releases handed-over records not yet started,
+// and waits for running records; dispatches after it are still recorded, see
+// "Dispatch". If ctx ends first, Shutdown cancels the running handler
 // contexts and returns ctx.Err(). The WithBestEffort dispatcher owns its own
 // lifecycle (start it before Outbox so LIFO shuts Outbox down first).
 //

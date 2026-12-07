@@ -12,16 +12,20 @@
 //
 // # Logging errors
 //
-// Error(err) picks its shape by where an oops error sits in err's
+// Error(err) picks its shape by where a structured error, one implementing
+// slog.LogValuer (such as a github.com/samber/oops error), sits in err's
 // errors.Unwrap chain:
 //
-//   - err is an oops error: it is logged as it is, rendering its own message,
-//     context, and stack.
-//   - err wraps an oops error, as fmt.Errorf("load user: %w", oopsErr) does,
-//     or a protocol error that carries the text sent to a client: a group of
-//     msg, err's message, and cause, the first oops error in the chain with
-//     its context and stack.
-//   - no oops error in the chain: a group of msg.
+//   - err is a structured error: it is logged as it renders itself, such as
+//     its message, context, and stack.
+//   - err wraps a structured error, as fmt.Errorf("load user: %w", oopsErr)
+//     does, or a protocol error that carries the text sent to a client: a
+//     group of msg, err's message, and cause, the first structured error in
+//     the chain as it renders itself.
+//   - no structured error in the chain: a group of msg.
+//
+// The package depends on no error library: any error type that implements
+// slog.LogValuer takes part.
 //
 // # Logging conventions
 //

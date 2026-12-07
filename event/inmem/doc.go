@@ -3,6 +3,7 @@
 //
 // Read by task:
 //   - Composing the runtime: "Lifecycle", "Shutdown".
+//   - Dispatching from a use case: "Dispatch", "Transactions".
 //   - Writing a handler: see github.com/go-jimu/components/event.
 //   - Controlling concurrency and backpressure: "Ordering", "Capacity".
 //
@@ -29,6 +30,29 @@
 // admission timeout (ErrAdmissionTimeout). Each rejected event is logged at
 // Error with its kind and key on the caller's ctx.
 //
+// # Transactions
+//
+// When ctx is in a transaction (see github.com/go-jimu/components/transaction),
+// DispatchAll registers the events with the transaction instead of queueing
+// them: they are queued, in dispatch order, when the transaction commits, and
+// dropped when it rolls back, so handlers never observe uncommitted state. This
+// follows the after-commit semantics of Spring's @TransactionalEventListener
+// and Django's transaction.on_commit.
+//
+// Inside a transaction, DispatchAll returns ErrNotStarted or
+// event.ErrDispatcherClosed at once, rolling the transaction back. Queueing
+// happens after the commit, in the transaction's AfterCommit hook, so a
+// rejection there (the dispatcher closed in between, or ErrAdmissionTimeout)
+// cannot affect the committed transaction: it is logged and reported to the
+// Observer like any other rejection. Waiting for queue space delays Within's
+// return by at most the admission timeout. Events of a transaction whose commit
+// outcome is unknown (transaction.ErrOutcomeUnknown) are dropped, as best-effort
+// delivery allows.
+//
+// A ctx in no transaction queues at once. A ctx whose transaction has ended
+// returns transaction.ErrTransactionDone. Handlers of committed events read the
+// ctx passed to Within, which is in no transaction, through SourceContext.
+//
 // # Ordering
 //
 // Dispatcher handles events on a pool of workers, five by default, so handlers
@@ -41,7 +65,10 @@
 //
 // A running handler holds a worker, so set WithHandlerTimeout and keep handlers
 // responsive to ctx. A handler that dispatches follow-up events with the ctx
-// Handle received never waits for queue space, avoiding deadlock.
+// Handle received never waits for queue space, avoiding deadlock. That holds
+// only until Handle returns: a goroutine the handler leaves behind dispatches
+// with that ctx as any caller does, waiting for space and failing with
+// ErrAdmissionTimeout.
 //
 // # Shutdown
 //

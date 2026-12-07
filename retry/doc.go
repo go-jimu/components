@@ -21,7 +21,10 @@
 // # Conditional retry
 //
 // Do and DoValue execute fn up to WithMaxAttempts times (3 by default) while
-// respecting ctx cancellation and optional WithMaxElapsed budgets.
+// respecting ctx cancellation and optional WithMaxElapsed budgets. When the
+// next backoff delay would outlast the deadline, they return at once with
+// context.DeadlineExceeded joined with the last error, without calling the
+// WithOnRetry callback.
 //
 // Callers must explicitly classify retryable errors with WithIf or WithErrors;
 // calling Do without a predicate returns ErrNoPredicate. Never retry

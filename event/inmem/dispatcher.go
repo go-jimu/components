@@ -8,12 +8,14 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-jimu/components/event"
 	"github.com/go-jimu/components/lifecycle"
 	"github.com/go-jimu/components/logging"
 	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/transaction"
 )
 
 const (
@@ -191,27 +193,36 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 }
 
 // Subscribe registers handler for each kind returned by handler.Listening.
-// Handlers of one kind run in subscription order. A nil handler, and any
-// Subscribe after Shutdown has started, is ignored. It is safe for concurrent
-// use.
-func (d *Dispatcher) Subscribe(handler event.Handler) {
+// Handlers of one kind run in subscription order. It returns
+// event.ErrNilHandler, event.ErrNoListening, event.ErrEmptyKind, or, once
+// Shutdown has started, event.ErrDispatcherClosed, and registers nothing then.
+// It is safe for concurrent use.
+func (d *Dispatcher) Subscribe(handler event.Handler) error {
 	if handler == nil {
-		return
+		return event.ErrNilHandler
+	}
+	kinds := handler.Listening()
+	if len(kinds) == 0 {
+		return event.ErrNoListening
+	}
+	if slices.Contains(kinds, "") {
+		return event.ErrEmptyKind
 	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	if d.closing {
-		return
+		return event.ErrDispatcherClosed
 	}
 	entry := subscribedHandler{
 		handler: handler,
 		name:    fmt.Sprintf("%T", handler),
 	}
-	for _, kind := range handler.Listening() {
+	for _, kind := range slices.Compact(slices.Sorted(slices.Values(kinds))) {
 		d.handlers[kind] = append(d.handlers[kind], entry)
 	}
+	return nil
 }
 
 // Dispatch is DispatchAll with one event.
@@ -220,7 +231,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev event.Event) error {
 }
 
 // DispatchAll accepts all events or none of them, skipping nil events. ctx
-// carries values only. See "Dispatch" and "Capacity".
+// carries values only. Inside a transaction, the events are queued when it
+// commits and dropped when it rolls back. See "Dispatch", "Transactions", and
+// "Capacity".
 func (d *Dispatcher) DispatchAll(ctx context.Context, events []event.Event) error {
 	accepted := make([]queued, 0, len(events))
 	for _, ev := range events {
@@ -235,16 +248,89 @@ func (d *Dispatcher) DispatchAll(ctx context.Context, events []event.Event) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	source := context.WithoutCancel(ctx)
-	var carrier observe.Carrier
-	if d.propagator != nil && d.propagator != observe.NopPropagator() {
-		c := observe.Carrier{}
-		observe.Inject(ctx, d.propagator, c)
-		if len(c) > 0 {
-			carrier = c
-		}
+	carrier := d.capture(ctx)
+	for i := range accepted {
+		accepted[i].carrier = carrier.Clone()
 	}
-	followUp := ctx.Value(followUpKey{}) == d
+
+	b, err := transaction.Value(ctx, txBatchKey{d}, newTxBatch)
+	switch {
+	case errors.Is(err, transaction.ErrNoTransaction):
+		return d.admit(ctx, accepted)
+	case err != nil:
+		return err
+	}
+	if err := d.availability(); err != nil {
+		d.reject(ctx, err, accepted)
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hooked {
+		if err := transaction.AfterCommit(ctx, func(committed context.Context) {
+			b.mu.Lock()
+			items := b.items
+			b.items = nil
+			b.mu.Unlock()
+			_ = d.admit(committed, items)
+		}); err != nil {
+			return err
+		}
+		b.hooked = true
+	}
+	b.items = append(b.items, accepted...)
+	return nil
+}
+
+// txBatchKey keys the events one transaction dispatched to one Dispatcher.
+type txBatchKey struct{ d *Dispatcher }
+
+type txBatch struct {
+	mu     sync.Mutex
+	hooked bool
+	items  []queued
+}
+
+func newTxBatch() *txBatch { return &txBatch{} }
+
+// capture injects ctx's propagation metadata, or returns nil when there is
+// none.
+func (d *Dispatcher) capture(ctx context.Context) observe.Carrier {
+	if d.propagator == nil || d.propagator == observe.NopPropagator() {
+		return nil
+	}
+	c := observe.Carrier{}
+	observe.Inject(ctx, d.propagator, c)
+	if len(c) == 0 {
+		return nil
+	}
+	return c
+}
+
+// availability reports why the dispatcher cannot accept events now, if it
+// cannot.
+func (d *Dispatcher) availability() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.closed:
+		return event.ErrDispatcherClosed
+	case !d.started:
+		return ErrNotStarted
+	default:
+		return nil
+	}
+}
+
+// admit queues accepted, waiting for space as "Capacity" describes. ctx is the
+// source context handlers read through SourceContext.
+func (d *Dispatcher) admit(ctx context.Context, accepted []queued) error {
+	if len(accepted) == 0 {
+		return nil
+	}
+	source := context.WithoutCancel(ctx)
+	mark, _ := ctx.Value(followUpKey{}).(*followUpMark)
+	followUp := mark != nil && mark.d == d && mark.running.Load()
 
 	var (
 		turn  uint64      // 0 until this call joins the line for queue space
@@ -275,7 +361,6 @@ func (d *Dispatcher) DispatchAll(ctx context.Context, events []event.Event) erro
 				d.nextSeq++
 				item.seq = d.nextSeq
 				item.source = source
-				item.carrier = carrier.Clone()
 				d.queue = append(d.queue, item)
 			}
 			d.ready.Broadcast()
@@ -581,6 +666,12 @@ func (d *Dispatcher) handleOne(item queued, entry subscribedHandler) {
 	handlerName := entry.name
 	ctx, cancel := d.handlerContext(item)
 	defer cancel()
+	mark, _ := ctx.Value(followUpKey{}).(*followUpMark)
+	defer func() {
+		if mark != nil {
+			mark.running.Store(false)
+		}
+	}()
 
 	startedAt := time.Now()
 	obsCtx, end := observe.Start(ctx, d.observer, observe.Operation{
@@ -636,7 +727,9 @@ func (d *Dispatcher) handlerContext(item queued) (context.Context, context.Cance
 	}
 	ctx = observe.Extract(ctx, d.propagator, item.carrier)
 	ctx = context.WithValue(ctx, sourceContextKey{}, item.source)
-	ctx = context.WithValue(ctx, followUpKey{}, d)
+	mark := &followUpMark{d: d}
+	mark.running.Store(true)
+	ctx = context.WithValue(ctx, followUpKey{}, mark)
 
 	if d.contextFactory != nil {
 		if derived := d.contextFactory(ctx, item.event); derived != nil {
@@ -650,6 +743,13 @@ func (d *Dispatcher) handlerContext(item queued) (context.Context, context.Cance
 }
 
 type followUpKey struct{}
+
+// followUpMark marks a handler ctx: DispatchAll with it skips the capacity
+// check while the handler runs, and only then; see "Capacity".
+type followUpMark struct {
+	d       *Dispatcher
+	running atomic.Bool
+}
 
 func (item queued) logContext() context.Context {
 	if item.source == nil {

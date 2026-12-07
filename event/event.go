@@ -50,20 +50,22 @@ type Handler interface {
 // Dispatcher accepts domain events for asynchronous handling. Its methods are
 // safe for concurrent use.
 //
-// DispatchAll accepts all of its events or none, and returns nil when it
-// accepts them. The ctx passed in carries values only (such as the caller's
-// transaction or trace context). An error's meaning belongs to the
-// implementation: event/inmem reports each rejected event itself, whereas an
-// error from event/outbox rolls the transaction back. Lifecycle control
-// belongs to the concrete runtime via github.com/go-jimu/components/lifecycle,
-// not to this port.
+// Application code calls DispatchAll inside the use case's transaction, after
+// saving the aggregate, whatever the implementation: each implementation binds
+// the events to that transaction itself, so handlers run only for committed
+// transactions. DispatchAll accepts all of its events or none; a non-nil error
+// means they were not accepted and the use case should return it, rolling its
+// transaction back. Lifecycle control belongs to the concrete runtime via
+// github.com/go-jimu/components/lifecycle, not to this port.
 type Dispatcher interface {
 	Dispatch(context.Context, Event) error
 	DispatchAll(context.Context, []Event) error
 }
 
 // Subscriber registers handlers for domain events. Subscribe every handler
-// before starting the dispatcher.
+// before starting the dispatcher. Subscribe returns an error when it cannot
+// register the handler, such as ErrNilHandler, ErrNoListening, ErrEmptyKind,
+// or ErrDispatcherClosed; it registers nothing then.
 type Subscriber interface {
-	Subscribe(Handler)
+	Subscribe(Handler) error
 }

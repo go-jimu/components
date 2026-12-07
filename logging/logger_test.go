@@ -3,12 +3,12 @@ package logging_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
 
 	"github.com/go-jimu/components/logging"
-	"github.com/samber/oops"
 )
 
 func TestNew(t *testing.T) {
@@ -40,7 +40,7 @@ func TestLogError(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	fn := func() error {
-		return oops.Wrap(errors.New("unknown error"))
+		return fmt.Errorf("load: %w", errors.New("unknown error"))
 	}
 	err := fn()
 	logger := logging.New(logging.Options{Output: "console", Level: "debug"})

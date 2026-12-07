@@ -120,19 +120,19 @@ func TestBindValidation(t *testing.T) {
 }
 
 func TestTracePropagationAndObservingMiddleware(t *testing.T) {
-	prop := observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+	prop := observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if id, ok := ctx.Value(msgTraceKey{}).(string); ok {
 				c.Set("traceparent", id)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if id := c.Get("traceparent"); id != "" {
 				return context.WithValue(ctx, msgTraceKey{}, id)
 			}
 			return ctx
 		},
-	}
+	)
 
 	var gotOutcomes []observe.Outcome
 	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {

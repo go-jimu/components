@@ -10,15 +10,24 @@ import (
 	"testing"
 
 	"github.com/go-jimu/components/logging"
-	"github.com/samber/oops"
 )
 
-func TestErrorHelper(_ *testing.T) {
-	err := oops.With("name", "unittest").Wrap(errors.New("test"))
-	slog.Info("test", logging.Error(err))
+// diagnosedError stands for a structured error, such as one from
+// github.com/samber/oops, that renders its own context through slog.LogValuer.
+type diagnosedError struct {
+	msg    string
+	userID string
+}
 
-	err = errors.New("test")
-	slog.Info("test", logging.Error(err))
+func (e diagnosedError) Error() string { return e.msg }
+
+func (e diagnosedError) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("message", e.msg), slog.String("user_id", e.userID))
+}
+
+func TestErrorHelper(_ *testing.T) {
+	slog.Info("test", logging.Error(diagnosedError{msg: "test", userID: "unittest"}))
+	slog.Info("test", logging.Error(errors.New("test")))
 }
 
 // Intent: logging a nil error must not panic.
@@ -40,10 +49,10 @@ func TestErrorAttrCustomKey(t *testing.T) {
 	}
 }
 
-// Intent: Error is called from many goroutines, so detecting oops errors must
-// not write shared state.
-func TestErrorConcurrentOopsDetection(_ *testing.T) {
-	oopsErr := oops.With("name", "unittest").Wrap(errors.New("test"))
+// Intent: Error is called from many goroutines, so detecting structured
+// errors must not write shared state.
+func TestErrorConcurrentStructuredDetection(_ *testing.T) {
+	structured := fmt.Errorf("wrap: %w", diagnosedError{msg: "test", userID: "unittest"})
 	plainErr := errors.New("plain")
 
 	var wg sync.WaitGroup
@@ -51,7 +60,7 @@ func TestErrorConcurrentOopsDetection(_ *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_ = logging.Error(oopsErr)
+			_ = logging.Error(structured)
 		}()
 		go func() {
 			defer wg.Done()
@@ -61,15 +70,22 @@ func TestErrorConcurrentOopsDetection(_ *testing.T) {
 	wg.Wait()
 }
 
-// Intent: oops errors use ErrorKey like other errors.
-func TestErrorOopsUsesErrorKey(t *testing.T) {
-	attr := logging.Error(oops.Wrap(errors.New("test")))
+// Intent: an error that renders itself through slog.LogValuer is logged as it
+// renders itself, under ErrorKey like other errors.
+func TestErrorLogValuerRendersItself(t *testing.T) {
+	var logs bytes.Buffer
+	attr := logging.Error(diagnosedError{msg: "connection refused", userID: "user-1"})
 	if attr.Key != logging.ErrorKey {
 		t.Fatalf("key = %q, want %q", attr.Key, logging.ErrorKey)
 	}
+	slog.New(slog.NewJSONHandler(&logs, nil)).Info("failed", attr)
+	if want := `"error":{"message":"connection refused","user_id":"user-1"}`; !strings.Contains(logs.String(), want) {
+		t.Fatalf("log = %s, want it to contain %s", logs.String(), want)
+	}
 }
 
-// Intent: without oops, Error formats a plain error as a group with msg only.
+// Intent: without a structured error in the chain, Error formats a plain
+// error as a group with msg only.
 func TestErrorPlainOmitsTrace(t *testing.T) {
 	attr := logging.Error(errors.New("plain"))
 	group := attr.Value.Group()
@@ -85,18 +101,18 @@ type redactingError struct{ cause error }
 func (redactingError) Error() string   { return "internal server error" }
 func (e redactingError) Unwrap() error { return e.cause }
 
-// Intent: when an oops error is wrapped by another error, the log keeps both
-// the outer message and the oops context and stack, so wrapping an error for
+// Intent: when a structured error is wrapped by another error, the log keeps
+// both the outer message and the structured context, so wrapping an error for
 // a client does not hide its diagnosis from the log.
-func TestErrorWrappedOopsKeepsItsContext(t *testing.T) {
-	cause := oops.With("user_id", "user-1").Wrap(errors.New("connection refused"))
+func TestErrorWrappedStructuredErrorKeepsItsContext(t *testing.T) {
+	cause := diagnosedError{msg: "connection refused", userID: "user-1"}
 	for _, err := range []error{
 		redactingError{cause: cause},
 		fmt.Errorf("load user: %w", cause),
 	} {
 		var logs bytes.Buffer
 		slog.New(slog.NewJSONHandler(&logs, nil)).Info("failed", logging.Error(err))
-		for _, want := range []string{err.Error(), "connection refused", `"user_id":"user-1"`, "stacktrace"} {
+		for _, want := range []string{`"msg":"` + err.Error() + `"`, `"cause":{"message":"connection refused","user_id":"user-1"}`} {
 			if !strings.Contains(logs.String(), want) {
 				t.Errorf("log of %T does not contain %s: %s", err, want, logs.String())
 			}

@@ -131,12 +131,12 @@ func TestDispatcherDispatchAcceptedWhileOpen(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
 	called := make(chan event.Event, 1)
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(_ context.Context, ev event.Event) {
 			called <- ev
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	require.Equal(t, event.Kind("order.paid"), (<-called).Kind())
@@ -201,14 +201,14 @@ func TestDispatcherRejectsAfterInterruptedClose(t *testing.T) {
 	dispatcher := newStartedDispatcher(t)
 	started := make(chan struct{})
 	followUp := make(chan error, 1)
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(ctx context.Context, _ event.Event) {
 			close(started)
 			<-ctx.Done()
 			followUp <- dispatcher.Dispatch(ctx, testEvent{kind: "order.shipped"})
 		},
-	})
+	}))
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	<-started
 
@@ -253,7 +253,7 @@ func TestDispatcherCloseHandlesFollowUpEvents(t *testing.T) {
 				handled     []int
 				dispatchErr []error
 			)
-			dispatcher.Subscribe(handlerFunc{
+			require.NoError(t, dispatcher.Subscribe(handlerFunc{
 				kinds: []event.Kind{"order.event"},
 				handle: func(ctx context.Context, ev event.Event) {
 					step := eventID(ev)
@@ -270,7 +270,7 @@ func TestDispatcherCloseHandlesFollowUpEvents(t *testing.T) {
 					dispatchErr = append(dispatchErr, err)
 					mu.Unlock()
 				},
-			})
+			}))
 			require.NoError(t, dispatcher.Dispatch(context.Background(), tc.chain(0)))
 			<-started
 
@@ -304,14 +304,14 @@ func TestDispatcherCloseDrainsAcceptedEvents(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(context.Context, event.Event) {
 			close(started)
 			<-release
 			close(done)
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	<-started
@@ -359,12 +359,12 @@ func TestDispatcherSingleWorkerHandlesInAcceptanceOrder(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
 	seen := make(chan string, 4)
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			seen <- ev.(testEvent).name
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.DispatchAll(context.Background(), []event.Event{
 		testEvent{kind: "order.event", name: "a1"},
@@ -388,14 +388,14 @@ func TestDispatcherHandlersRunInSubscriptionOrder(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
 	seen := make(chan string, 2)
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds:  []event.Kind{"order.paid"},
 		handle: func(context.Context, event.Event) { seen <- "first" },
-	})
-	dispatcher.Subscribe(handlerFunc{
+	}))
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds:  []event.Kind{"order.paid"},
 		handle: func(context.Context, event.Event) { seen <- "second" },
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	require.Equal(t, "first", <-seen)
@@ -446,10 +446,10 @@ func TestDispatcherLogsPanicWithoutHook(t *testing.T) {
 		inmem.WithLogger(slog.New(recordingHandler{records: records})),
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds:  []event.Kind{"order.paid"},
 		handle: func(context.Context, event.Event) { panic("boom") },
-	})
+	}))
 
 	ctx := context.WithValue(context.Background(), logTraceKey{}, "trace-2")
 	require.NoError(t, dispatcher.Dispatch(ctx, keyedEvent{testEvent: testEvent{kind: "order.paid"}, key: "order-1"}))
@@ -478,18 +478,18 @@ func TestDispatcherRecoversPanicAndContinues(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			panic("handler failed")
 		},
-	})
-	dispatcher.Subscribe(handlerFunc{
+	}))
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			seen <- ev.(testEvent).name
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.DispatchAll(context.Background(), []event.Event{
 		testEvent{kind: "order.event", name: "first"},
@@ -519,12 +519,12 @@ func TestDispatcherContextFactory(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(ctx context.Context, _ event.Event) {
 			valueCh <- ctx.Value(contextKey("trace")).(string)
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	require.Equal(t, "dispatcher-context", <-valueCh)
@@ -543,13 +543,13 @@ func TestDispatcherLogsNilContextFactory(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(ctx context.Context, _ event.Event) {
 			require.NotNil(t, ctx)
 			handled <- struct{}{}
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	receiveWithin(t, "handler after nil context factory", handled)
@@ -568,13 +568,13 @@ func TestDispatcherHandlerTimeout(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(ctx context.Context, _ event.Event) {
 			<-ctx.Done()
 			done <- ctx.Err()
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 	require.ErrorIs(t, <-done, context.DeadlineExceeded)
@@ -585,12 +585,12 @@ func TestDispatcherHandlerTimeout(t *testing.T) {
 func TestDispatcherCloseReturnsContextErrorOnTimeout(t *testing.T) {
 	dispatcher := newStartedDispatcher(t, inmem.WithWorkers(1))
 	block := make(chan struct{})
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(context.Context, event.Event) {
 			<-block
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.paid"}))
 
@@ -612,13 +612,13 @@ func TestDispatcherLogsCloseContextError(t *testing.T) {
 		inmem.WithLogger(slog.New(recordingHandler{records: records})),
 	)
 	block := make(chan struct{})
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			close(started)
 			<-block
 		},
-	})
+	}))
 
 	first := context.WithValue(context.Background(), logTraceKey{}, "first-trace")
 	require.NoError(t, dispatcher.Dispatch(first, keyed("order-1", "placed")))
@@ -671,13 +671,13 @@ func TestDispatcherCloseInterruptedHookOwnsDroppedEvents(t *testing.T) {
 		inmem.WithShutdownInterruptedHandler(func(inmem.ShutdownInterruptedContext) {}),
 	)
 	block := make(chan struct{})
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			close(started)
 			<-block
 		},
-	})
+	}))
 	require.NoError(t, dispatcher.Dispatch(context.Background(), keyed("order-1", "placed")))
 	<-started
 
@@ -710,7 +710,7 @@ func TestDispatcherCloseInterruptedHookReportsAbandonedWork(t *testing.T) {
 			interrupted <- ctx
 		}),
 	)
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			select {
@@ -720,7 +720,7 @@ func TestDispatcherCloseInterruptedHookReportsAbandonedWork(t *testing.T) {
 			}
 			<-block
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.DispatchAll(context.Background(), []event.Event{
 		testEvent{kind: "order.event", name: "first"},
@@ -752,7 +752,7 @@ func TestDispatcherCloseTimeoutStopsTakingQueuedEvents(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	secondStarted := make(chan struct{}, 1)
 	dispatcher := newStartedDispatcher(t, inmem.WithWorkers(1))
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			switch ev.(testEvent).name {
@@ -763,7 +763,7 @@ func TestDispatcherCloseTimeoutStopsTakingQueuedEvents(t *testing.T) {
 				secondStarted <- struct{}{}
 			}
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "first"}))
 	<-firstStarted
@@ -797,7 +797,7 @@ func TestDispatcherRejectsWhenQueueStaysFull(t *testing.T) {
 		inmem.WithLogger(slog.New(recordingHandler{records: records})),
 	)
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			mu.Lock()
@@ -809,7 +809,7 @@ func TestDispatcherRejectsWhenQueueStaysFull(t *testing.T) {
 			}
 			<-release
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "in-flight"}))
 	receiveWithin(t, "first handler start", started)
@@ -851,7 +851,7 @@ func TestDispatcherWaitIgnoresCallerCancellation(t *testing.T) {
 		require.NoError(t, dispatcher.Shutdown(context.Background()))
 	})
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			select {
@@ -861,7 +861,7 @@ func TestDispatcherWaitIgnoresCallerCancellation(t *testing.T) {
 			<-release
 			handled <- eventName(ev)
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "in-flight"}))
 	receiveWithin(t, "first handler start", started)
@@ -906,7 +906,7 @@ func TestDispatcherFollowUpsFromHandlersNeverWait(t *testing.T) {
 		require.NoError(t, dispatcher.Shutdown(ctx))
 	})
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.placed"},
 		handle: func(ctx context.Context, _ event.Event) {
 			close(started)
@@ -917,13 +917,13 @@ func TestDispatcherFollowUpsFromHandlersNeverWait(t *testing.T) {
 				testEvent{kind: "order.event", name: "follow-up-2"},
 			})
 		},
-	})
-	dispatcher.Subscribe(handlerFunc{
+	}))
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			handled <- eventName(ev)
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.placed"}))
 	<-started
@@ -944,7 +944,7 @@ func TestDispatcherBlockedDispatchAcceptedWhenSpaceFrees(t *testing.T) {
 	dispatcher := newStartedDispatcher(t, inmem.WithWorkers(1), inmem.WithBufferSize(1))
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			select {
@@ -953,7 +953,7 @@ func TestDispatcherBlockedDispatchAcceptedWhenSpaceFrees(t *testing.T) {
 			}
 			<-release
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "in-flight"}))
 	receiveWithin(t, "first handler start", started)
@@ -980,12 +980,12 @@ func TestDispatcherAcceptsWithDoneContextWhenQueueHasSpace(t *testing.T) {
 	dispatcher := newStartedDispatcher(t)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(context.Context, event.Event) {
 			handled <- struct{}{}
 		},
-	})
+	}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -1009,7 +1009,7 @@ func TestDispatcherHandlerContextIsDetachedFromDispatchContext(t *testing.T) {
 	dispatcher := newStartedDispatcher(t)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(ctx context.Context, _ event.Event) {
 			<-release
@@ -1021,7 +1021,7 @@ func TestDispatcherHandlerContextIsDetachedFromDispatchContext(t *testing.T) {
 			}
 			result <- o
 		},
-	})
+	}))
 
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey("trace"), "request"))
 	require.NoError(t, dispatcher.Dispatch(ctx, testEvent{kind: "order.paid"}))
@@ -1047,12 +1047,12 @@ func TestDispatcherContextFactoryReadsSourceContext(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.paid"},
 		handle: func(ctx context.Context, _ event.Event) {
 			valueCh <- ctx.Value(contextKey("request_id"))
 		},
-	})
+	}))
 
 	ctx := context.WithValue(context.Background(), contextKey("request_id"), "req-1")
 	require.NoError(t, dispatcher.Dispatch(ctx, testEvent{kind: "order.paid"}))
@@ -1112,7 +1112,7 @@ func TestDispatcherSameKeyEventsRunSeriallyInOrder(t *testing.T) {
 	dispatcher := newStartedDispatcher(t, inmem.WithWorkers(4))
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			mu.Lock()
@@ -1131,7 +1131,7 @@ func TestDispatcherSameKeyEventsRunSeriallyInOrder(t *testing.T) {
 				close(done)
 			}
 		},
-	})
+	}))
 
 	want := make([]string, 0, events)
 	batch := make([]event.Event, 0, 2)
@@ -1160,7 +1160,7 @@ func TestDispatcherSlowKeyDoesNotBlockOtherKeys(t *testing.T) {
 	dispatcher := newStartedDispatcher(t, inmem.WithWorkers(2))
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			name := eventName(ev)
@@ -1170,7 +1170,7 @@ func TestDispatcherSlowKeyDoesNotBlockOtherKeys(t *testing.T) {
 			}
 			handled <- name
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), keyed("a", "a1")))
 	receiveWithin(t, "slow event start", slowStarted)
@@ -1199,13 +1199,13 @@ func TestDispatcherUnkeyedEventsRunConcurrentlyByDefault(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 	defer close(release)
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			started <- struct{}{}
 			<-release
 		},
-	})
+	}))
 
 	batch := make([]event.Event, 0, events)
 	for i := range events {
@@ -1232,7 +1232,7 @@ func TestDispatcherKeyFunc(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			name := eventName(ev)
@@ -1241,7 +1241,7 @@ func TestDispatcherKeyFunc(t *testing.T) {
 			}
 			handled <- name
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.DispatchAll(context.Background(), []event.Event{
 		testEvent{kind: "order.event", name: "legacy-1"},
@@ -1274,7 +1274,7 @@ func TestDispatcherDispatchAllIsAllOrNothing(t *testing.T) {
 		inmem.WithAdmissionTimeout(20*time.Millisecond),
 	)
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			mu.Lock()
@@ -1286,7 +1286,7 @@ func TestDispatcherDispatchAllIsAllOrNothing(t *testing.T) {
 			}
 			<-release
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "in-flight"}))
 	receiveWithin(t, "first handler start", started)
@@ -1309,12 +1309,12 @@ func TestDispatcherDispatchAllLargerThanBuffer(t *testing.T) {
 	var count atomic.Int32
 	dispatcher := newStartedDispatcher(t, inmem.WithBufferSize(1))
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			count.Add(1)
 		},
-	})
+	}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -1339,13 +1339,13 @@ func TestDispatcherCloseInterruptedReportsAllWorkers(t *testing.T) {
 			interrupted <- ctx
 		}),
 	)
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			started <- struct{}{}
 			<-block
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), keyed("a", "a1")))
 	require.NoError(t, dispatcher.Dispatch(context.Background(), keyed("b", "b1")))
@@ -1373,7 +1373,7 @@ func TestDispatcherWaitingCallsAdmittedInArrivalOrder(t *testing.T) {
 	var handled []string
 	dispatcher := newStartedDispatcher(t, inmem.WithWorkers(1), inmem.WithBufferSize(2))
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			mu.Lock()
@@ -1385,7 +1385,7 @@ func TestDispatcherWaitingCallsAdmittedInArrivalOrder(t *testing.T) {
 			}
 			<-release
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "in-flight"}))
 	receiveWithin(t, "first handler start", started)
@@ -1427,7 +1427,7 @@ func TestDispatcherTimedOutWaitPassesTurnOn(t *testing.T) {
 	)
 	t.Cleanup(func() { require.NoError(t, dispatcher.Shutdown(context.Background())) })
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(context.Context, event.Event) {
 			select {
@@ -1436,7 +1436,7 @@ func TestDispatcherTimedOutWaitPassesTurnOn(t *testing.T) {
 			}
 			<-release
 		},
-	})
+	}))
 
 	require.NoError(t, dispatcher.Dispatch(context.Background(), testEvent{kind: "order.event", name: "in-flight"}))
 	receiveWithin(t, "first handler start", started)
@@ -1472,12 +1472,12 @@ func TestDispatcherPanickingKeyQueuesNothing(t *testing.T) {
 	handled := make(chan string, 2)
 	dispatcher := newStartedDispatcher(t)
 
-	dispatcher.Subscribe(handlerFunc{
+	require.NoError(t, dispatcher.Subscribe(handlerFunc{
 		kinds: []event.Kind{"order.event"},
 		handle: func(_ context.Context, ev event.Event) {
 			handled <- eventName(ev)
 		},
-	})
+	}))
 
 	require.PanicsWithValue(t, "key failed", func() {
 		_ = dispatcher.DispatchAll(context.Background(), []event.Event{
@@ -1536,4 +1536,41 @@ func TestDispatcherLifecycleStates(t *testing.T) {
 		}
 		require.Zero(t, interrupted.Load(), "repeat Shutdown(canceledCtx) falsely reported interruption")
 	})
+}
+
+// Intent: Subscribe reports a handler it cannot register instead of
+// dropping it silently.
+func TestDispatcherSubscribeErrors(t *testing.T) {
+	d := newStartedDispatcher(t)
+
+	require.ErrorIs(t, d.Subscribe(nil), event.ErrNilHandler)
+	require.ErrorIs(t, d.Subscribe(handlerFunc{}), event.ErrNoListening)
+	require.ErrorIs(t, d.Subscribe(handlerFunc{kinds: []event.Kind{"a", ""}}), event.ErrEmptyKind)
+	require.NoError(t, d.Subscribe(handlerFunc{kinds: []event.Kind{"a"}}))
+
+	require.NoError(t, d.Shutdown(context.Background()))
+	require.ErrorIs(t, d.Subscribe(handlerFunc{kinds: []event.Kind{"a"}}), event.ErrDispatcherClosed)
+}
+
+type typedPaid struct{}
+
+func (typedPaid) Kind() event.Kind { return "typed.paid" }
+
+type otherPaid struct{}
+
+func (otherPaid) Kind() event.Kind { return "typed.paid" }
+
+// Intent: a typed handler receiving another Go type under its Kind is
+// reported through the panic hook, not dropped silently.
+func TestDispatcherReportsTypedHandlerMismatch(t *testing.T) {
+	panics := make(chan inmem.PanicContext, 1)
+	d := newStartedDispatcher(t, inmem.WithPanicHandler(func(pc inmem.PanicContext) { panics <- pc }))
+	t.Cleanup(func() { require.NoError(t, d.Shutdown(context.Background())) })
+	require.NoError(t, event.Bind(d, func(context.Context, typedPaid) {}))
+
+	require.NoError(t, d.Dispatch(context.Background(), otherPaid{}))
+	pc := receiveWithin(t, "panic report", panics)
+	err, ok := pc.Panic.(error)
+	require.True(t, ok, "panic value %v is not an error", pc.Panic)
+	require.ErrorIs(t, err, event.ErrInvalidEvent)
 }

@@ -59,7 +59,7 @@ func TestTypedNewHandlerAndOneStepSubscribe(t *testing.T) {
 	ob, err := outbox.New(store, reg,
 		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		outbox.WithPollInterval(5*time.Millisecond),
-		outbox.WithBackoff(retry.Constant(time.Millisecond, retry.JitterNone)),
+		outbox.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Millisecond, Jitter: retry.JitterNone})),
 		outbox.WithObserver(obs),
 	)
 	if err != nil {
@@ -79,20 +79,20 @@ func TestTypedNewHandlerAndOneStepSubscribe(t *testing.T) {
 	gotA := make(chan string, 1)
 	gotB := make(chan string, 1)
 	// Two separate handlers both one-step subscribe to OrderPaid without pre-registering.
-	if err := outbox.Subscribe(ob, "handler-a", func(_ context.Context, e OrderPaid) error {
+	if err := outbox.Bind(ob, "handler-a", func(_ context.Context, e OrderPaid) error {
 		gotA <- e.OrderID
 		return nil
 	}, outbox.WithMiddleware(mw)); err != nil {
 		t.Fatalf("Subscribe handler-a: %v", err)
 	}
-	if err := outbox.Subscribe(ob, "handler-b", func(_ context.Context, e OrderPaid) error {
+	if err := outbox.Bind(ob, "handler-b", func(_ context.Context, e OrderPaid) error {
 		gotB <- e.OrderID
 		return nil
 	}); err != nil {
 		t.Fatalf("Subscribe handler-b: %v", err)
 	}
 	// Subscribing a conflicting Go type with the same Kind fails immediately.
-	if err := outbox.Subscribe(ob, "handler-conflict", func(_ context.Context, _ conflictingOrderPaid) error {
+	if err := outbox.Bind(ob, "handler-conflict", func(_ context.Context, _ conflictingOrderPaid) error {
 		return nil
 	}); !errors.Is(err, outbox.ErrDuplicateKind) {
 		t.Fatalf("Subscribe conflicting type = %v, want ErrDuplicateKind", err)
@@ -147,8 +147,8 @@ func TestNewHandlerValidationAndTypeMismatch(t *testing.T) {
 	if _, err := outbox.NewHandler("", func(context.Context, OrderPaid) error { return nil }); !errors.Is(err, outbox.ErrInvalidHandler) {
 		t.Fatalf("empty name = %v, want ErrInvalidHandler", err)
 	}
-	if _, err := outbox.NewHandler[OrderPaid]("h", nil); !errors.Is(err, outbox.ErrInvalidHandler) {
-		t.Fatalf("nil fn = %v, want ErrInvalidHandler", err)
+	if _, err := outbox.NewHandler[OrderPaid]("h", nil); !errors.Is(err, outbox.ErrNilHandler) {
+		t.Fatalf("nil fn = %v, want ErrNilHandler", err)
 	}
 	if _, err := outbox.NewHandler("h", func(context.Context, pointerValidated) error { return nil }); !errors.Is(err, outbox.ErrInvalidEvent) {
 		t.Fatalf("pointer-only Validate = %v, want ErrInvalidEvent", err)
@@ -196,13 +196,13 @@ func TestLeaseExpirationHonorsBackoff(t *testing.T) {
 		outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
 		outbox.WithLease(25*time.Millisecond),
 		outbox.WithPollInterval(time.Hour),
-		outbox.WithBackoff(retry.Constant(time.Hour, retry.JitterNone)),
+		outbox.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Hour, Jitter: retry.JitterNone})),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := outbox.Subscribe(ob, "slow-handler", func(ctx context.Context, _ OrderPaid) error {
+	if err := outbox.Bind(ob, "slow-handler", func(ctx context.Context, _ OrderPaid) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}); err != nil {
@@ -263,10 +263,10 @@ func TestSubscribeRollsBackRegistryOnDuplicateHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := outbox.Subscribe(ob, "dup-name", func(context.Context, OrderPaid) error { return nil }); err != nil {
+	if err := outbox.Bind(ob, "dup-name", func(context.Context, OrderPaid) error { return nil }); err != nil {
 		t.Fatalf("first Subscribe: %v", err)
 	}
-	err = outbox.Subscribe(ob, "dup-name", func(context.Context, unsubscribedEvent) error { return nil })
+	err = outbox.Bind(ob, "dup-name", func(context.Context, unsubscribedEvent) error { return nil })
 	if !errors.Is(err, outbox.ErrDuplicateHandler) {
 		t.Fatalf("duplicate Subscribe = %v, want ErrDuplicateHandler", err)
 	}
@@ -311,7 +311,7 @@ func TestLeaseLostOnRetryDoesNotDoubleCountHandleAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	handled := make(chan struct{}, 1)
-	if err := outbox.Subscribe(ob, "retry-lost", func(context.Context, OrderPaid) error {
+	if err := outbox.Bind(ob, "retry-lost", func(context.Context, OrderPaid) error {
 		select {
 		case handled <- struct{}{}:
 		default:

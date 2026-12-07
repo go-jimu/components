@@ -4,6 +4,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -133,11 +134,34 @@ func TestArchitectureDependencyBoundaries(t *testing.T) {
 	}
 }
 
-func checkImport(pkg string, pkgLayer layer, imported string) string {
+// Intent: a forbidden SDK reached through a third-party dependency, as
+// go.opentelemetry.io/otel/trace once was through github.com/samber/oops,
+// burdens applications just as a direct import does.
+func TestArchitectureTransitiveDependencies(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "./...").Output()
+	if err != nil {
+		t.Fatalf("go list -deps: %v", err)
+	}
+	for dep := range strings.Lines(string(out)) {
+		dep = strings.TrimSpace(dep)
+		if reason := forbiddenDependency(dep); reason != "" {
+			t.Errorf("non-test code depends on %q: %s; find the path with go mod why -m or go list -deps", dep, reason)
+		}
+	}
+}
+
+func forbiddenDependency(imported string) string {
 	for _, prefix := range forbiddenPrefixes {
 		if imported == prefix || strings.HasPrefix(imported, prefix) {
 			return "forbidden heavy or deprecated dependency"
 		}
+	}
+	return ""
+}
+
+func checkImport(pkg string, pkgLayer layer, imported string) string {
+	if reason := forbiddenDependency(imported); reason != "" {
+		return reason
 	}
 
 	if pkgLayer == layerRoot {

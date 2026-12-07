@@ -19,8 +19,9 @@ type adaptConfig struct {
 }
 
 // WithOnFatal registers a callback invoked once if the adapted Runner's Run
-// returns a non-nil error before Shutdown is called. The callback runs after
-// Run has finished exiting, so it may safely invoke Shutdown.
+// returns before Shutdown is called: with Run's error, or ErrUnexpectedExit
+// when Run returned nil. The callback runs after Run has finished exiting, so
+// it may safely invoke Shutdown.
 func WithOnFatal(fn func(name string, err error)) AdaptOption {
 	return func(c *adaptConfig) {
 		c.onFatal = fn
@@ -45,6 +46,8 @@ type adaptedRunner struct {
 	started bool
 	stopped bool
 	done    chan struct{}
+	// drainErr is the error Run returned after Shutdown began.
+	drainErr error
 }
 
 // Adapt wraps runner as a Service with managed goroutine lifecycle and fatal
@@ -96,24 +99,35 @@ func (a *adaptedRunner) Start(ctx context.Context) error {
 
 	go func() {
 		var err error
+		exited := false
 		defer func() {
-			// Signal Run completion before calling onFatal so callbacks that
-			// trigger Shutdown synchronously do not deadlock waiting on done.
-			close(done)
-			if r := recover(); r != nil {
-				panic(r)
-			}
-			if err == nil {
+			if !exited {
+				// Run panicked: signal completion and let the panic crash the
+				// process with its original stack.
+				close(done)
 				return
 			}
 			a.mu.Lock()
 			stopped := a.stopped
+			if stopped {
+				a.drainErr = err
+			}
 			a.mu.Unlock()
-			if !stopped && a.cfg.onFatal != nil {
+			// Signal Run completion before calling onFatal so callbacks that
+			// trigger Shutdown synchronously do not deadlock waiting on done.
+			close(done)
+			if stopped {
+				return
+			}
+			if err == nil {
+				err = ErrUnexpectedExit
+			}
+			if a.cfg.onFatal != nil {
 				a.cfg.onFatal(a.name, err)
 			}
 		}()
 		err = a.runner.Run(runCtx)
+		exited = true
 	}()
 	return nil
 }
@@ -135,18 +149,29 @@ func (a *adaptedRunner) Shutdown(ctx context.Context) error {
 	shutdownErr := a.runner.Shutdown(ctx)
 	select {
 	case <-done:
-		return shutdownErr
+		return a.withDrainErr(shutdownErr)
 	default:
 	}
 	select {
 	case <-done:
-		return shutdownErr
+		return a.withDrainErr(shutdownErr)
 	case <-ctx.Done():
 		if errors.Is(shutdownErr, ctx.Err()) {
 			return shutdownErr
 		}
 		return errors.Join(shutdownErr, ctx.Err())
 	}
+}
+
+// withDrainErr joins the error Run returned while draining to err.
+func (a *adaptedRunner) withDrainErr(err error) error {
+	a.mu.Lock()
+	drainErr := a.drainErr
+	a.mu.Unlock()
+	if drainErr == nil || errors.Is(err, drainErr) {
+		return err
+	}
+	return errors.Join(err, drainErr)
 }
 
 // GroupOption configures NewGroup.
@@ -290,7 +315,8 @@ func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error
 
 // Start starts every registered entry in registration order. If an entry fails
 // to start, already-started entries are shut down in reverse order before
-// returning the error. If Shutdown arrives concurrently while Start is in
+// returning the error, and the Group is done: later Start and Add return
+// ErrStopped, and Shutdown returns nil. If Shutdown arrives concurrently while Start is in
 // progress, Start cancels the startup context, stops starting new entries,
 // lets Shutdown drain those already started (or drains a late-finishing entry
 // itself if Shutdown already timed out), and returns ErrStopped.
@@ -354,8 +380,12 @@ func (g *Group) Start(ctx context.Context) error {
 			g.mu.Lock()
 			g.startCancel = nil
 			if !g.stopRequested && g.state == groupStarting {
-				g.state = groupIdle
+				// The rolled-back entries cannot start again, so the Group is
+				// done: later Start and Add report ErrStopped.
+				g.state = groupStopped
 				g.startDone = nil
+				g.startedTaken = true
+				g.shutdownOnce.Do(func() { close(g.shutdownDone) })
 			}
 			g.mu.Unlock()
 			return errors.Join(fmt.Errorf("lifecycle: start %s: %w", entry.name, err), rbErr)

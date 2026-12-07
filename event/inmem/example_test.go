@@ -36,7 +36,9 @@ func (SendReceipt) Handle(_ context.Context, e event.Event) {
 
 func ExampleDispatcher() {
 	dispatcher := inmem.New()
-	dispatcher.Subscribe(SendReceipt{})
+	if err := dispatcher.Subscribe(SendReceipt{}); err != nil {
+		panic(err)
+	}
 	if err := dispatcher.Start(context.Background()); err != nil {
 		panic(err)
 	}
@@ -76,7 +78,9 @@ func (printStep) Handle(_ context.Context, e event.Event) {
 
 func ExampleWithWorkers() {
 	dispatcher := inmem.New(inmem.WithWorkers(5))
-	dispatcher.Subscribe(printStep{})
+	if err := dispatcher.Subscribe(printStep{}); err != nil {
+		panic(err)
+	}
 	if err := dispatcher.Start(context.Background()); err != nil {
 		panic(err)
 	}
@@ -118,7 +122,9 @@ func ExampleWithContextFactory() {
 	}
 
 	dispatcher := inmem.New(inmem.WithContextFactory(copyRequestID))
-	dispatcher.Subscribe(printRequestID{})
+	if err := dispatcher.Subscribe(printRequestID{}); err != nil {
+		panic(err)
+	}
 	if err := dispatcher.Start(context.Background()); err != nil {
 		panic(err)
 	}

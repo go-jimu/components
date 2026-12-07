@@ -45,7 +45,8 @@
 //     example fmt.Errorf("%w: account closed", task.ErrPermanent): the failure
 //     is permanent and the provider stops retrying at once. DecodeJSON,
 //     DecodeProto, DecodePayload, DecodePayloadWithCodec, and SchemaRegistry
-//     Decode methods already wrap codec errors with ErrPermanent.
+//     Decode methods already wrap codec errors, and a missing or unknown
+//     codec, with ErrPermanent.
 //
 // A provider may deliver a task more than once and run Handle concurrently, so
 // make handlers idempotent and safe for concurrent use.
@@ -70,6 +71,10 @@
 // NewJSON and NewProto encode one format, NewEncoded takes any registered
 // codec, and SchemaRegistry derives the Definition from the payload's Go type.
 // Task metadata (WithID, WithHeader, WithTrace) is passed as Option values.
+// Runtime composition wraps the provider's Enqueuer once with
+// PropagatingEnqueuer(enq, propagator), so every task carries the trace of its
+// Enqueue ctx without each enqueue site passing WithTrace; a header the task
+// already carries wins.
 //
 // Enqueue policy is EnqueueOption values passed to Enqueuer.Enqueue. Validate
 // policies originating from configuration or input before Enqueue:

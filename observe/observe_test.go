@@ -40,33 +40,33 @@ func TestCarrierGetSetKeysClone(t *testing.T) {
 	}
 }
 
-func TestPropagatorFuncAndMultiPropagator(t *testing.T) {
-	traceProp := observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+func TestNewPropagatorAndMultiPropagator(t *testing.T) {
+	traceProp := observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if v, ok := ctx.Value(traceCtxKey{}).(string); ok {
 				c.Set("traceparent", v)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if v := c.Get("traceparent"); v != "" {
 				return context.WithValue(ctx, traceCtxKey{}, v)
 			}
 			return ctx
 		},
-	}
-	baggageProp := observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+	)
+	baggageProp := observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if v, ok := ctx.Value(baggageCtxKey{}).(string); ok {
 				c.Set("baggage", v)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if v := c.Get("baggage"); v != "" {
 				return context.WithValue(ctx, baggageCtxKey{}, v)
 			}
 			return ctx
 		},
-	}
+	)
 
 	prop := observe.MultiPropagator(nil, observe.NopPropagator(), traceProp, baggageProp)
 	src := context.WithValue(context.Background(), traceCtxKey{}, "trace-1")
@@ -114,7 +114,7 @@ func TestObserverMultiOrderingAndSafety(t *testing.T) {
 		}
 	})
 
-	obs := observe.Multi(nil, observe.NopObserver(), outer, inner)
+	obs := observe.MultiObserver(nil, observe.NopObserver(), outer, inner)
 	ctx, end := obs.Start(context.Background(), observe.Operation{
 		Component: "event.outbox",
 		Action:    "handle",
@@ -141,7 +141,7 @@ func TestObserverMultiOrderingAndSafety(t *testing.T) {
 		t.Fatal("nil ObserverFunc returned nil ctx")
 	}
 	done(observe.Result{})
-	if observe.Multi(nil, observe.NopObserver()) != observe.NopObserver() {
+	if observe.MultiObserver(nil, observe.NopObserver()) != observe.NopObserver() {
 		t.Fatal("empty Multi should return NopObserver")
 	}
 }

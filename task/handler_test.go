@@ -98,19 +98,19 @@ func TestTypedHandlerValidationAndDecodePermanent(t *testing.T) {
 }
 
 func TestTaskTracePropagationAndObservingMiddleware(t *testing.T) {
-	prop := observe.PropagatorFunc{
-		InjectFunc: func(ctx context.Context, c observe.Carrier) {
+	prop := observe.NewPropagator(
+		func(ctx context.Context, c observe.Carrier) {
 			if id, ok := ctx.Value(taskTraceKey{}).(string); ok {
 				c.Set("traceparent", id)
 			}
 		},
-		ExtractFunc: func(ctx context.Context, c observe.Carrier) context.Context {
+		func(ctx context.Context, c observe.Carrier) context.Context {
 			if id := c.Get("traceparent"); id != "" {
 				return context.WithValue(ctx, taskTraceKey{}, id)
 			}
 			return ctx
 		},
-	}
+	)
 
 	var outcomes []observe.Outcome
 	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
@@ -188,11 +188,11 @@ type alternatePayload struct {
 func TestTaskCodecValidationAndNoSilentJSONFallback(t *testing.T) {
 	def := task.Definition{Kind: "email.welcome.v1", Queue: "mailers"}
 
-	if _, err := task.NewHandler("k", func(context.Context, task.Task, *welcomeEmail) error { return nil }, task.WithCodec("unknown")); !errors.Is(err, task.ErrUnknownPayloadCodec) {
-		t.Fatalf("unknown WithCodec = %v, want ErrUnknownPayloadCodec", err)
+	if _, err := task.NewHandler("k", func(context.Context, task.Task, *welcomeEmail) error { return nil }, task.WithDecodeCodec("unknown")); !errors.Is(err, task.ErrUnknownPayloadCodec) {
+		t.Fatalf("unknown WithDecodeCodec = %v, want ErrUnknownPayloadCodec", err)
 	}
-	if _, err := task.NewHandler("k", func(context.Context, task.Task, *welcomeEmail) error { return nil }, task.WithCodec("   ")); !errors.Is(err, task.ErrEmptyPayloadCodec) {
-		t.Fatalf("empty WithCodec = %v, want ErrEmptyPayloadCodec", err)
+	if _, err := task.NewHandler("k", func(context.Context, task.Task, *welcomeEmail) error { return nil }, task.WithDecodeCodec("   ")); !errors.Is(err, task.ErrEmptyPayloadCodec) {
+		t.Fatalf("empty WithDecodeCodec = %v, want ErrEmptyPayloadCodec", err)
 	}
 
 	rawTask, err := task.New(def, []byte(`{"user_id":"u-9"}`))
@@ -203,7 +203,7 @@ func TestTaskCodecValidationAndNoSilentJSONFallback(t *testing.T) {
 		t.Fatalf("Definition() = %+v, want %+v", rawTask.Definition(), def)
 	}
 
-	// Without WithCodec and without WithPayloadCodec on the task, Handle must
+	// Without WithDecodeCodec and without WithPayloadCodec on the task, Handle must
 	// fail explicitly instead of silently guessing JSON.
 	hNoCodec, err := task.NewHandler(def.Kind, func(context.Context, task.Task, *welcomeEmail) error { return nil })
 	if err != nil {
@@ -213,12 +213,12 @@ func TestTaskCodecValidationAndNoSilentJSONFallback(t *testing.T) {
 		t.Fatalf("Handle without codec = %v, want ErrEmptyPayloadCodec", err)
 	}
 
-	// Explicit WithCodec overrides missing task PayloadCodec.
+	// Explicit WithDecodeCodec overrides missing task PayloadCodec.
 	var gotID string
 	hJSON, err := task.NewHandler(def.Kind, func(_ context.Context, _ task.Task, p *welcomeEmail) error {
 		gotID = p.UserID
 		return nil
-	}, task.WithCodec(task.JSONCodec))
+	}, task.WithDecodeCodec(task.JSONCodec))
 	if err != nil {
 		t.Fatal(err)
 	}

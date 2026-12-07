@@ -45,8 +45,12 @@ var (
 	// different Go type.
 	ErrDuplicateKind = errors.New("outbox: event kind is already registered for another type")
 
-	// ErrInvalidHandler means Subscribe got a nil Handler, an empty Name, a
-	// nil callback, or no Listening kinds.
+	// ErrNilHandler means Subscribe got a nil Handler, or NewHandler or Bind
+	// a nil callback.
+	ErrNilHandler = errors.New("outbox: handler is nil")
+
+	// ErrInvalidHandler means a Handler has an empty Name or no Listening
+	// kinds, or Bind got a nil Outbox.
 	ErrInvalidHandler = errors.New("outbox: handler is invalid")
 
 	// ErrDuplicateHandler means Subscribe got a second Handler with the same

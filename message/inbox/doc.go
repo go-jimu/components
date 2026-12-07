@@ -14,23 +14,31 @@
 // message_id) keys in that database, and Within runs inside a transaction of
 // that database's transaction.Transactor:
 //
-//	err := ib.Within(ctx, "notification.welcome", msg.ID(), func(txCtx context.Context) error {
+//	duplicate, err := ib.Within(ctx, "notification.welcome", msg.ID(), func(txCtx context.Context) error {
 //		// Repositories and event/outbox dispatches join txCtx.
 //		return repo.Save(txCtx, state)
 //	})
 //
-// When (consumer, messageID) is already recorded, Within returns nil without
-// running fn. When fn returns an error, the transaction rolls back both the
-// business writes and the inbox record, so a redelivery retries cleanly.
+// When (consumer, messageID) is already recorded, Within returns (true, nil)
+// without running fn. When fn returns an error, the transaction rolls back
+// both the business writes and the inbox record, so a redelivery retries
+// cleanly.
 //
 // When the caller already opened a transaction (for example inside an
 // application use case), call JoinTx instead of Within to avoid nested
-// transactions (transaction.ErrNested).
+// transactions (transaction.ErrNested). On a duplicate it returns (true, nil),
+// so the use case skips the writes it would make after JoinTx. Return its
+// error to the caller's Within rather than swallowing it: on databases such as
+// PostgreSQL a failed statement aborts the whole transaction. For the same
+// reason transaction.Transactor offers no join-or-begin to application code.
 //
 // # Middleware
 //
 // Inbox.Middleware wraps a message.HandleFunc so every delivered message runs
-// inside Inbox.Within(ctx, consumer, msg.ID(), ...). Use Middleware only when
+// inside Inbox.Within(ctx, consumer, msg.ID(), ...). Give every handler its
+// own consumer name: handlers of one Kind sharing a name would deduplicate
+// each other away. A message without an ID fails with message.ErrPermanent,
+// since it cannot be deduplicated. Use Middleware only when
 // the wrapped handler does not open its own transaction.Within (use
 // repositories directly or transaction.WithinOrJoin); otherwise call JoinTx
 // inside the use case's Within.

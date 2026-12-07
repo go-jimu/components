@@ -15,11 +15,11 @@ type handlerConfig struct {
 	middleware []Middleware
 }
 
-// WithCodec forces a specific codec name when decoding payloads inside a typed
-// Handler instead of reading t.PayloadCodec(). NewHandler validates the codec
+// WithDecodeCodec forces a specific codec name when decoding payloads inside a
+// typed Handler instead of reading t.PayloadCodec(). NewHandler validates the codec
 // name at construction and returns ErrEmptyPayloadCodec or
 // ErrUnknownPayloadCodec when invalid.
-func WithCodec(codecName string) HandlerOption {
+func WithDecodeCodec(codecName string) HandlerOption {
 	return func(c *handlerConfig) {
 		c.codec = normalizePayloadCodec(codecName)
 		c.codecSet = true
@@ -80,7 +80,7 @@ func (h typedHandler[T]) Handle(ctx context.Context, t Task) error {
 
 // NewHandler constructs a typed Handler for kind that decodes each Task
 // payload into *T before invoking fn. T must be a non-pointer concrete type
-// (such as WelcomeEmail or testdata.TestModel). When WithCodec is omitted,
+// (such as WelcomeEmail or testdata.TestModel). When WithDecodeCodec is omitted,
 // Handle uses t.PayloadCodec() and returns ErrEmptyPayloadCodec if none was
 // recorded on the task. Codec unmarshal errors wrap ErrPermanent
 // automatically. For raw Task access, use NewRawHandler or implement Handler

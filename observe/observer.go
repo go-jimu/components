@@ -25,7 +25,8 @@ type Outcome string
 const (
 	// OutcomeSuccess reports that the operation completed successfully.
 	OutcomeSuccess Outcome = "success"
-	// OutcomeRetried reports a failure that will be retried.
+	// OutcomeRetried reports a failure the component knows will be retried:
+	// only components that own or see the retry schedule report it.
 	OutcomeRetried Outcome = "retried"
 	// OutcomePermanent reports a permanent failure that will not be retried.
 	OutcomePermanent Outcome = "permanent"
@@ -39,7 +40,9 @@ const (
 	OutcomePanic Outcome = "panic"
 	// OutcomeLeaseLost reports a lost distributed lease.
 	OutcomeLeaseLost Outcome = "lease_lost"
-	// OutcomeError reports any other failure.
+	// OutcomeError reports any other failure, including one the component
+	// cannot tell will be retried, such as a message.Observing failure the
+	// broker may redeliver.
 	OutcomeError Outcome = "error"
 )
 
@@ -118,10 +121,10 @@ func NopObserver() Observer {
 
 type multiObserver []Observer
 
-// Multi composes observers so Start runs in declaration order (threading ctx
+// MultiObserver composes observers so Start runs in declaration order (threading ctx
 // forward) and the returned end callbacks run in reverse order (LIFO). Nil and
 // no-op observers are skipped.
-func Multi(observers ...Observer) Observer {
+func MultiObserver(observers ...Observer) Observer {
 	active := make([]Observer, 0, len(observers))
 	for _, obs := range observers {
 		if obs == nil || obs == defaultNopObserver {

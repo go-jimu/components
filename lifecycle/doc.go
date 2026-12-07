@@ -17,8 +17,9 @@
 //     workers, or HTTP/RPC servers).
 //   - Runner (Run + Shutdown): components driven by a blocking loop (such as
 //     event/outbox.Outbox or broker consumers). Run blocks until Shutdown
-//     drains it (returning nil), its ctx is canceled (forced stop, returning
-//     nil), or a fatal runtime error stops it (returning that error).
+//     drains it, or its ctx is canceled (forced stop). It returns nil then,
+//     or an error from the drain, such as a failed final flush. Any return
+//     before Shutdown, nil included, means the Runner stopped serving.
 //
 // # Two-phase shutdown
 //
@@ -34,12 +35,14 @@
 //
 // # Supervision
 //
-// Adapt wraps a Runner as a Service and invokes WithOnFatal if Run terminates
-// with a non-nil error before Shutdown, letting uber/fx (via fx.Shutdowner) or
-// another supervisor trigger an orderly process exit instead of leaving a
-// zombie process.
+// Adapt wraps a Runner as a Service and invokes WithOnFatal if Run returns
+// before Shutdown: with Run's error, or ErrUnexpectedExit when Run returned
+// nil. This lets uber/fx (via fx.Shutdowner) or another supervisor trigger an
+// orderly process exit instead of leaving a zombie process. An error Run
+// returns after Shutdown began is not fatal; the adapted Shutdown returns it.
 //
 // Group orchestrates a list of Services and Runners in registration order on
 // Start and reverse order (LIFO) on Shutdown, rolling back partial startups
-// and escalating fatal Runner failures without requiring any DI framework.
+// and escalating fatal Runner failures without requiring any DI framework. A
+// Group starts once: after a failed Start it is done.
 package lifecycle

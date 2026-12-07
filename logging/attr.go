@@ -1,9 +1,8 @@
 package logging
 
 import (
+	"errors"
 	"log/slog"
-
-	"github.com/samber/oops"
 )
 
 // ErrorKey is the default attribute key used by Error.
@@ -21,11 +20,12 @@ func ErrorAttr(key string, err error) slog.Attr {
 	if err == nil {
 		return slog.Any(key, nil)
 	}
-	//nolint:errorlint // err itself; a wrapped oops error is handled in the next branch.
-	if _, ok := err.(oops.OopsError); ok {
+	// err itself; a wrapped LogValuer is handled in the next branch.
+	if _, ok := err.(slog.LogValuer); ok {
 		return slog.Any(key, err)
 	}
-	if cause, ok := oops.AsOops(err); ok {
+	var cause slog.LogValuer
+	if errors.As(err, &cause) {
 		return slog.Group(key,
 			slog.String("msg", err.Error()),
 			slog.Any("cause", cause),
