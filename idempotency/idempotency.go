@@ -344,6 +344,9 @@ func (g *Guard) Execute(
 	completeCtx, completeCancel := context.WithTimeout(context.WithoutCancel(obsCtx), storeTimeout)
 	defer completeCancel()
 	if err := g.store.Complete(completeCtx, acq.Lease, resp, g.cfg.now().Add(g.cfg.ttl)); err != nil {
+		if !errors.Is(err, ErrLeaseLost) && !errors.Is(err, ErrOutcomeUnknown) {
+			err = errors.Join(ErrOutcomeUnknown, err)
+		}
 		result = classifyErr(err)
 		panicked = false
 		return nil, false, err

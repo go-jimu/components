@@ -37,7 +37,8 @@ if err != nil {
 	return OrderResult{}, err
 }
 
-res, replayed, err := idempotency.DoWithin(ctx, guard, tx, "order.create", reqKey, fp,
+req := idempotency.Request{Scope: "order.create", Key: reqKey, Fingerprint: fp}
+res, replayed, err := idempotency.DoWithin(ctx, guard, req,
 	func(txCtx context.Context) (OrderResult, error) {
 		if err := repo.Save(txCtx, order); err != nil {
 			return OrderResult{}, err
@@ -101,7 +102,7 @@ See [`docs/architecture.md`](docs/architecture.md) for full layering rules, inva
 
 | Package | Purpose | Highlights |
 |---|---|---|
-| [`logging`](logging) | `log/slog` helpers & conventions | `New`, ctx storage, `oops` error rendering (`Error`), handler hooks |
+| [`logging`](logging) | `log/slog` helpers & conventions | `New`, ctx storage, `slog.LogValuer` error rendering (`Error`), handler hooks |
 | [`config`](config) | Layered config loading & hot reload | Merge, `${ENV:default}` placeholders, watch, typed `Scan` ([walkthrough](config/README.md)) |
 | [`encoding/{json,proto,toml,yaml}`](encoding) | Built-in codecs | Explicit blank-import codec registration |
 

@@ -82,4 +82,7 @@ func TestPropagatingPublisherWithoutPropagatorIsPassThrough(t *testing.T) {
 	if pub := message.PropagatingPublisher(inner, nil); pub != message.Publisher(inner) {
 		t.Fatalf("PropagatingPublisher(inner, nil) = %v, want inner", pub)
 	}
+	if pub := message.PropagatingPublisher(nil, ctxPropagator); pub != nil {
+		t.Fatalf("PropagatingPublisher(nil, prop) = %v, want nil", pub)
+	}
 }

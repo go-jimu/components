@@ -72,7 +72,7 @@ components/
 ├── idempotency/                  # [L2] Write-endpoint idempotency state machine
 │   └── idempotencytest/          # In-memory store + Store conformance suite
 ├── lifecycle/                    # [L0] Startup, two-phase shutdown, fatal escalation
-├── logging/                      # [L1] log/slog helpers, ctx logger, oops error rendering
+├── logging/                      # [L1] log/slog helpers, ctx logger, slog.LogValuer error rendering
 ├── message/                      # [L2] Protobuf-first cross-boundary integration messages
 │   └── inbox/                    # [L2] Transactional consumer deduplication (symmetric to outbox)
 │       └── inboxtest/            # In-memory store + Store conformance suite
@@ -104,7 +104,7 @@ flowchart TD
   `L2` sideways edges are allowlisted (`event/outbox/outboxtest` →
   `event/outbox`, `message/inbox` → `message`, `message/inbox/inboxtest` →
   `message` & `message/inbox`, `idempotency/idempotencytest` → `idempotency`).
-- **Zero heavy SDK redline**: non-test code never directly imports
+- **Zero heavy SDK redline**: non-test code never imports (directly or transitively)
   `go.opentelemetry.io/*`, `github.com/prometheus/*`, `database/sql`,
   `xorm.io/*`, `github.com/twmb/franz-go/*`, `github.com/hibiken/asynq`,
   `go.uber.org/fx`, `net/http`, `google.golang.org/grpc`, `connectrpc.com/*`,

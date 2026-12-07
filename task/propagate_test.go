@@ -80,4 +80,7 @@ func TestPropagatingEnqueuerWithoutPropagatorIsPassThrough(t *testing.T) {
 	if enq := task.PropagatingEnqueuer(inner, nil); enq != task.Enqueuer(inner) {
 		t.Fatalf("PropagatingEnqueuer(inner, nil) = %v, want inner", enq)
 	}
+	if enq := task.PropagatingEnqueuer(nil, ctxPropagator); enq != nil {
+		t.Fatalf("PropagatingEnqueuer(nil, prop) = %v, want nil", enq)
+	}
 }

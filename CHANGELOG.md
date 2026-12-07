@@ -78,8 +78,8 @@
   caller owns its lifecycle).
 - Changed: replaced archived `gopkg.in/yaml.v3` in `encoding/yaml` with
   `go.yaml.in/yaml/v3` and updated direct/indirect dependencies (`fsnotify`,
-  `go-toml/v2`, `protobuf`, `x/sys`, `x/text`) to resolve
-  `GO-2026-6629` and `GO-2026-5024`.
+  `go-toml/v2`, `protobuf`, `x/sys`) to resolve `GO-2026-6629` and
+  `GO-2026-5024`.
 - Docs: refreshed `README.md`, `AGENTS.md`, `task/README.md`, and package
   `doc.go` contracts to reflect the unified v1.0 layout and conventions.
 

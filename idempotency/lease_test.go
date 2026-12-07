@@ -202,6 +202,46 @@ func TestWithinRequiresTransactor(t *testing.T) {
 	}
 }
 
+// completeFailStore wraps Store to fail Complete with a configured error while
+// leaving the acquired lease intact.
+type completeFailStore struct {
+	*idempotencytest.Store
+	completeErr error
+}
+
+func (s *completeFailStore) Complete(context.Context, idempotency.Lease, []byte, time.Time) error {
+	return s.completeErr
+}
+
+// Intent: when Execute's Store.Complete fails (other than ErrLeaseLost) after
+// fn succeeded, fn's external side effect already ran and the lease stays held,
+// so the returned error matches ErrOutcomeUnknown as Execute documents.
+func TestExecuteCompleteFailureMatchesErrOutcomeUnknownAndKeepsLease(t *testing.T) {
+	storeErr := errors.New("db timeout")
+	store := &completeFailStore{Store: &idempotencytest.Store{}, completeErr: storeErr}
+	guard, err := idempotency.New(store, idempotency.WithLogger(quietLogger()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	_, _, err = guard.Execute(context.Background(), payReq, func(context.Context) ([]byte, error) {
+		calls++
+		return []byte("charged"), nil
+	})
+	if !errors.Is(err, idempotency.ErrOutcomeUnknown) || !errors.Is(err, storeErr) {
+		t.Fatalf("Execute Complete failure err = %v, want ErrOutcomeUnknown and storeErr", err)
+	}
+	if _, _, err = guard.Execute(context.Background(), payReq, func(context.Context) ([]byte, error) {
+		calls++
+		return []byte("charged-again"), nil
+	}); !errors.Is(err, idempotency.ErrInProgress) {
+		t.Fatalf("retry err = %v, want ErrInProgress", err)
+	}
+	if calls != 1 {
+		t.Fatalf("fn ran %d times, want 1", calls)
+	}
+}
+
 func TestRequestValidation(t *testing.T) {
 	guard, err := idempotency.New(&idempotencytest.Store{}, idempotency.WithLogger(quietLogger()))
 	if err != nil {

@@ -8,11 +8,11 @@ import (
 
 // PropagatingEnqueuer returns an Enqueuer that injects propagator's metadata
 // from the Enqueue ctx into each task's headers before handing it to enq. A
-// header the task already carries wins over an injected one. With a nil or
-// no-op propagator it returns enq unchanged. See "Creating and enqueueing
-// tasks".
+// header the task already carries wins over an injected one. With a nil enq,
+// or a nil or no-op propagator, it returns enq unchanged. See "Creating and
+// enqueueing tasks".
 func PropagatingEnqueuer(enq Enqueuer, propagator observe.Propagator) Enqueuer {
-	if propagator == nil || propagator == observe.NopPropagator() {
+	if enq == nil || propagator == nil || propagator == observe.NopPropagator() {
 		return enq
 	}
 	return propagatingEnqueuer{next: enq, propagator: propagator}
@@ -29,10 +29,9 @@ func (e propagatingEnqueuer) Enqueue(ctx context.Context, t Task, opts ...Enqueu
 	}
 	carrier := observe.Carrier{}
 	observe.Inject(ctx, e.propagator, carrier)
-	headers := t.Headers()
 	missing := false
 	for k := range carrier {
-		if _, ok := headers[k]; !ok {
+		if _, ok := t.headers[k]; !ok {
 			missing = true
 			break
 		}
@@ -40,11 +39,11 @@ func (e propagatingEnqueuer) Enqueue(ctx context.Context, t Task, opts ...Enqueu
 	if !missing {
 		return e.next.Enqueue(ctx, t, opts...)
 	}
-	merged := make(map[string]string, len(carrier)+len(headers))
+	merged := make(map[string]string, len(carrier)+len(t.headers))
 	for k, v := range carrier {
 		merged[k] = v
 	}
-	for k, v := range headers {
+	for k, v := range t.headers {
 		merged[k] = v
 	}
 	t.headers = merged

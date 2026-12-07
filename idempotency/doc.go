@@ -67,9 +67,10 @@
 //     is live.
 //   - Held until it expires: the write may have taken effect, and the error
 //     matches ErrOutcomeUnknown. fn's error matches ErrOutcomeUnknown, the
-//     commit outcome is unknown, Execute's fn returns after its ctx ended, or
-//     Do's response fails to encode after fn succeeded. A panic in Execute's
-//     fn holds the lease too.
+//     commit outcome is unknown, Execute's fn returns after its ctx ended,
+//     Do's response fails to encode after fn succeeded, or Execute's
+//     Store.Complete fails (except ErrLeaseLost, when the lease is already
+//     gone). A panic in Execute's fn holds the lease too.
 //
 // After an unknown commit outcome, a retry replays the response if the commit
 // succeeded, and reclaims the record once the lease expires if it rolled
