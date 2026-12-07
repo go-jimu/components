@@ -288,3 +288,22 @@ func TestBackoffConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDoUnlimitedAttemptsAndJoinsRootCauseOnTimeout(t *testing.T) {
+	var attempts int
+	err := retry.Do(context.Background(), func(context.Context) error {
+		attempts++
+		return errTransient
+	},
+		retry.WithUnlimitedAttempts(),
+		retry.WithMaxElapsed(25*time.Millisecond),
+		retry.WithBackoff(retry.Constant(5*time.Millisecond, retry.JitterNone)),
+		retry.WithErrors(errTransient),
+	)
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errTransient) {
+		t.Fatalf("err = %v, want joined DeadlineExceeded + errTransient", err)
+	}
+	if attempts < 2 {
+		t.Fatalf("attempts = %d, want >= 2", attempts)
+	}
+}

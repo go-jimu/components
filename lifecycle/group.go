@@ -19,7 +19,8 @@ type adaptConfig struct {
 }
 
 // WithOnFatal registers a callback invoked once if the adapted Runner's Run
-// returns a non-nil error before Shutdown is called.
+// returns a non-nil error before Shutdown is called. The callback runs after
+// Run has finished exiting, so it may safely invoke Shutdown.
 func WithOnFatal(fn func(name string, err error)) AdaptOption {
 	return func(c *adaptConfig) {
 		c.onFatal = fn
@@ -94,17 +95,25 @@ func (a *adaptedRunner) Start(ctx context.Context) error {
 	}
 
 	go func() {
-		defer close(done)
-		err := a.runner.Run(runCtx)
-		if err == nil {
-			return
-		}
-		a.mu.Lock()
-		stopped := a.stopped
-		a.mu.Unlock()
-		if !stopped && a.cfg.onFatal != nil {
-			a.cfg.onFatal(a.name, err)
-		}
+		var err error
+		defer func() {
+			// Signal Run completion before calling onFatal so callbacks that
+			// trigger Shutdown synchronously do not deadlock waiting on done.
+			close(done)
+			if r := recover(); r != nil {
+				panic(r)
+			}
+			if err == nil {
+				return
+			}
+			a.mu.Lock()
+			stopped := a.stopped
+			a.mu.Unlock()
+			if !stopped && a.cfg.onFatal != nil {
+				a.cfg.onFatal(a.name, err)
+			}
+		}()
+		err = a.runner.Run(runCtx)
 	}()
 	return nil
 }
@@ -166,19 +175,40 @@ type namedService struct {
 	svc  Service
 }
 
+type groupState uint8
+
+const (
+	groupIdle groupState = iota
+	groupStarting
+	groupRunning
+	groupStopping
+	groupStopped
+)
+
 // Group starts Services and Runners in registration order and shuts them down
 // in reverse order (LIFO), rolling back partial startups and escalating fatal
-// Runner failures. See "Supervision".
+// Runner failures. Group implements both Service and Runner. See "Supervision".
 type Group struct {
-	cfg      groupConfig
-	mu       sync.Mutex
-	entries  []namedService
-	started  []namedService
-	running  bool
-	stopped  bool
-	fatalCh  chan error
-	fatalSet sync.Once
+	cfg           groupConfig
+	mu            sync.Mutex
+	state         groupState
+	stopRequested bool
+	entries       []namedService
+	started       []namedService
+	startDone     chan struct{}
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	shutdownDone  chan struct{}
+	shutdownOnce  sync.Once
+	shutdownErr   error
+	fatalCh       chan error
+	fatalSet      sync.Once
 }
+
+var (
+	_ Service = (*Group)(nil)
+	_ Runner  = (*Group)(nil)
+)
 
 // NewGroup creates an empty lifecycle Group.
 func NewGroup(opts ...GroupOption) *Group {
@@ -189,18 +219,30 @@ func NewGroup(opts ...GroupOption) *Group {
 		}
 	}
 	return &Group{
-		cfg:     cfg,
-		fatalCh: make(chan error, 1),
+		cfg:          cfg,
+		stopCh:       make(chan struct{}),
+		shutdownDone: make(chan struct{}),
+		fatalCh:      make(chan error, 1),
 	}
 }
 
-// Add appends svc to the group. It returns ErrNilService for a nil svc.
+// Add appends svc to the group. It returns ErrNilService for a nil svc,
+// ErrAlreadyRunning once Start has begun, or ErrStopped after Shutdown.
 func (g *Group) Add(name string, svc Service) error {
 	if svc == nil {
 		return ErrNilService
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	switch g.state {
+	case groupStarting, groupRunning:
+		return ErrAlreadyRunning
+	case groupStopping, groupStopped:
+		return ErrStopped
+	}
+	if g.stopRequested {
+		return ErrStopped
+	}
 	g.entries = append(g.entries, namedService{name: name, svc: svc})
 	return nil
 }
@@ -236,78 +278,166 @@ func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error
 
 // Start starts every registered entry in registration order. If an entry fails
 // to start, already-started entries are shut down in reverse order before
-// returning the error.
+// returning the error. If Shutdown arrives concurrently while Start is in
+// progress, Start stops starting new entries and lets Shutdown drain those
+// already started, returning ErrStopped.
 func (g *Group) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	g.mu.Lock()
-	if g.stopped {
+	switch g.state {
+	case groupStarting, groupRunning:
+		g.mu.Unlock()
+		return ErrAlreadyRunning
+	case groupStopping, groupStopped:
 		g.mu.Unlock()
 		return ErrStopped
 	}
-	if g.running {
+	if g.stopRequested {
 		g.mu.Unlock()
-		return ErrAlreadyRunning
+		return ErrStopped
 	}
 	entries := append([]namedService(nil), g.entries...)
-	g.running = true
+	startDone := make(chan struct{})
+	g.state = groupStarting
+	g.startDone = startDone
 	g.mu.Unlock()
 
-	started := make([]namedService, 0, len(entries))
+	defer close(startDone)
+
 	for _, entry := range entries {
+		g.mu.Lock()
+		stopReq := g.stopRequested
+		g.mu.Unlock()
+		if stopReq {
+			return ErrStopped
+		}
+
 		if err := entry.svc.Start(ctx); err != nil {
-			rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
-			rbErr := shutdownReverse(rbCtx, started)
-			cancel()
 			g.mu.Lock()
-			g.running = false
+			stopReq := g.stopRequested
+			var toRollback []namedService
+			if !stopReq {
+				toRollback = g.started
+				g.started = nil
+				g.state = groupIdle
+				g.startDone = nil
+			}
 			g.mu.Unlock()
+
+			var rbErr error
+			if len(toRollback) > 0 {
+				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
+				rbErr = shutdownReverse(rbCtx, toRollback)
+				cancel()
+			}
 			return errors.Join(fmt.Errorf("lifecycle: start %s: %w", entry.name, err), rbErr)
 		}
-		started = append(started, entry)
+
+		g.mu.Lock()
+		g.started = append(g.started, entry)
+		stopReq = g.stopRequested
+		g.mu.Unlock()
+		if stopReq {
+			return ErrStopped
+		}
 	}
 
 	g.mu.Lock()
-	g.started = started
+	if g.stopRequested {
+		g.mu.Unlock()
+		return ErrStopped
+	}
+	g.state = groupRunning
 	g.mu.Unlock()
 	return nil
 }
 
 // Shutdown shuts down started entries in reverse registration order, joining
-// any errors. Shutdown is idempotent.
+// any errors. Concurrent callers wait until the drain finishes or their own
+// ctx expires. Shutdown also unblocks an active Group.Run.
 func (g *Group) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
 	g.mu.Lock()
-	if g.stopped {
+	g.stopRequested = true
+	g.stopOnce.Do(func() { close(g.stopCh) })
+
+	switch g.state {
+	case groupIdle:
+		g.state = groupStopped
+		g.shutdownOnce.Do(func() { close(g.shutdownDone) })
 		g.mu.Unlock()
 		return nil
+	case groupStopping, groupStopped:
+		done := g.shutdownDone
+		g.mu.Unlock()
+		select {
+		case <-done:
+			return g.getShutdownErr()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	g.stopped = true
-	g.running = false
+
+	startDone := g.startDone
+	wasStarting := g.state == groupStarting
+	g.state = groupStopping
+	g.mu.Unlock()
+
+	if wasStarting && startDone != nil {
+		select {
+		case <-startDone:
+		case <-ctx.Done():
+		}
+	}
+
+	g.mu.Lock()
 	started := g.started
 	g.started = nil
 	g.mu.Unlock()
 
-	return shutdownReverse(ctx, started)
+	err := shutdownReverse(ctx, started)
+
+	g.mu.Lock()
+	g.shutdownErr = err
+	g.state = groupStopped
+	g.shutdownOnce.Do(func() { close(g.shutdownDone) })
+	g.mu.Unlock()
+	return err
 }
 
-// Run starts the group, blocks until ctx ends or any Runner fails fatally, and
-// then shuts the group down in reverse order within WithShutdownTimeout.
+func (g *Group) getShutdownErr() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.shutdownErr
+}
+
+// Run starts the group, blocks until Shutdown is called, ctx ends, or any
+// Runner fails fatally, and then ensures the group is shut down in reverse
+// order. Calling Shutdown(ctx) performs graceful shutdown with the caller's
+// budget; ending Run's ctx shuts down within WithShutdownTimeout.
 func (g *Group) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := g.Start(ctx); err != nil {
+		if errors.Is(err, ErrStopped) {
+			<-g.shutdownDone
+			return g.getShutdownErr()
+		}
 		return err
 	}
 
 	var fatalErr error
 	select {
+	case <-g.stopCh:
+		<-g.shutdownDone
+		return g.getShutdownErr()
 	case <-ctx.Done():
 	case fatalErr = <-g.fatalCh:
 	}

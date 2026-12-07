@@ -60,7 +60,8 @@ func (f PropagatorFunc) Inject(ctx context.Context, carrier Carrier) {
 	}
 }
 
-// Extract calls ExtractFunc when non-nil and returns ctx unchanged otherwise.
+// Extract calls ExtractFunc when non-nil and carrier is non-empty, returning
+// ctx unchanged otherwise (or when ExtractFunc returns nil).
 func (f PropagatorFunc) Extract(ctx context.Context, carrier Carrier) context.Context {
 	if f.ExtractFunc == nil || len(carrier) == 0 {
 		return ctx
@@ -77,6 +78,31 @@ func (nopPropagator) Inject(context.Context, Carrier)                        {}
 func (nopPropagator) Extract(ctx context.Context, _ Carrier) context.Context { return ctx }
 
 var defaultNopPropagator Propagator = nopPropagator{}
+
+// Inject injects metadata from ctx into carrier using propagator, ignoring a
+// nil propagator, ctx, or carrier.
+func Inject(ctx context.Context, propagator Propagator, carrier Carrier) {
+	if propagator == nil || propagator == defaultNopPropagator || ctx == nil || carrier == nil {
+		return
+	}
+	propagator.Inject(ctx, carrier)
+}
+
+// Extract extracts metadata from carrier onto ctx using propagator. It returns
+// ctx unchanged when propagator is nil, carrier is empty, or Extract returns
+// nil.
+func Extract(ctx context.Context, propagator Propagator, carrier Carrier) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if propagator == nil || propagator == defaultNopPropagator || len(carrier) == 0 {
+		return ctx
+	}
+	if derived := propagator.Extract(ctx, carrier); derived != nil {
+		return derived
+	}
+	return ctx
+}
 
 // NopPropagator returns a Propagator that performs no injection or extraction.
 func NopPropagator() Propagator {

@@ -91,6 +91,26 @@ func (nopObserver) Start(ctx context.Context, _ Operation) (context.Context, fun
 
 var defaultNopObserver Observer = nopObserver{}
 
+// Start invokes observer.Start safely: a nil observer defaults to NopObserver,
+// a nil ctx becomes context.Background(), and a nil returned ctx or end
+// callback falls back cleanly so callers never panic.
+func Start(ctx context.Context, observer Observer, op Operation) (context.Context, func(Result)) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if observer == nil || observer == defaultNopObserver {
+		return ctx, nopEnd
+	}
+	derived, end := observer.Start(ctx, op)
+	if derived == nil {
+		derived = ctx
+	}
+	if end == nil {
+		end = nopEnd
+	}
+	return derived, end
+}
+
 // NopObserver returns an Observer that performs no work.
 func NopObserver() Observer {
 	return defaultNopObserver

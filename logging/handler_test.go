@@ -90,3 +90,20 @@ func TestNewHandlerDoesNotMutateWrappedHandler(t *testing.T) {
 		t.Fatalf("inner = %d, outer = %d, want 2 and 1", inner, outer)
 	}
 }
+
+// Intent: storing a typed-nil logger in ctx must not make FromContext return nil,
+// and Apply(nil) must be a safe no-op.
+func TestLoggingNilSafety(t *testing.T) {
+	ctx := logging.NewContext(context.Background(), nil)
+	if logging.FromContext(ctx) == nil {
+		t.Fatal("FromContext returned nil for typed-nil logger")
+	}
+	if logging.FromContext(context.TODO()) == nil {
+		t.Fatal("FromContext returned nil for empty ctx")
+	}
+
+	ch, _ := logging.NewHandler(slog.NewJSONHandler(io.Discard, nil)).(*logging.Handler)
+	ch.Apply(nil)
+	grouped := ch.WithGroup("grp")
+	slog.New(grouped).Info("ok")
+}

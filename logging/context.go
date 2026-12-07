@@ -13,9 +13,12 @@ func NewContext(ctx context.Context, logger *slog.Logger) context.Context {
 }
 
 // FromContext returns the logger stored by NewContext, or slog.Default() when
-// ctx carries none.
+// ctx carries none or a nil logger.
 func FromContext(ctx context.Context) *slog.Logger {
-	if logger, ok := ctx.Value(ctxKey).(*slog.Logger); ok {
+	if ctx == nil {
+		return slog.Default()
+	}
+	if logger, ok := ctx.Value(ctxKey).(*slog.Logger); ok && logger != nil {
 		return logger
 	}
 	return slog.Default()

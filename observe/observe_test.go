@@ -145,3 +145,51 @@ func TestObserverMultiOrderingAndSafety(t *testing.T) {
 		t.Fatal("empty Multi should return NopObserver")
 	}
 }
+
+type badNilObserver struct{}
+
+func (badNilObserver) Start(context.Context, observe.Operation) (context.Context, func(observe.Result)) {
+	return nil, nil
+}
+
+type badNilPropagator struct{}
+
+func (badNilPropagator) Inject(context.Context, observe.Carrier) {}
+func (badNilPropagator) Extract(context.Context, observe.Carrier) context.Context {
+	return nil
+}
+
+func TestSafeHelpersAndNops(t *testing.T) {
+	// Direct nop invocations.
+	nopP := observe.NopPropagator()
+	c := observe.Carrier{}
+	nopP.Inject(context.Background(), c)
+	if got := nopP.Extract(context.Background(), c); got == nil {
+		t.Fatal("NopPropagator.Extract returned nil")
+	}
+	nopO := observe.NopObserver()
+	ctx, end := nopO.Start(context.Background(), observe.Operation{})
+	if ctx == nil {
+		t.Fatal("NopObserver.Start returned nil ctx")
+	}
+	end(observe.Result{})
+
+	// Safe helpers survive nil / broken implementations without panicking.
+	ctx, end = observe.Start(context.Background(), badNilObserver{}, observe.Operation{Component: "x"})
+	if ctx == nil {
+		t.Fatal("observe.Start returned nil ctx")
+	}
+	end(observe.Result{Outcome: observe.OutcomeSuccess})
+
+	ctx, end = observe.Start(context.Background(), nil, observe.Operation{})
+	if ctx == nil {
+		t.Fatal("observe.Start(nil) returned nil ctx")
+	}
+	end(observe.Result{})
+
+	observe.Inject(context.Background(), nil, c)
+	observe.Inject(context.Background(), badNilPropagator{}, c)
+	if got := observe.Extract(context.Background(), badNilPropagator{}, observe.Carrier{"k": "v"}); got == nil {
+		t.Fatal("observe.Extract returned nil")
+	}
+}

@@ -70,12 +70,22 @@ func defaultConfig() config {
 }
 
 // WithMaxAttempts sets the total number of attempts, including the initial
-// execution. Default is 3; values below 1 are ignored.
+// execution. Default is 3; values below 1 are ignored. To retry without an
+// attempt cap (bounded by ctx or WithMaxElapsed), use WithUnlimitedAttempts.
 func WithMaxAttempts(n int) Option {
 	return func(c *config) {
 		if n >= 1 {
 			c.maxAttempts = n
 		}
+	}
+}
+
+// WithUnlimitedAttempts removes the attempt cap so Do/DoValue retry until fn
+// succeeds, returns a non-retryable or ErrPermanent error, or ctx /
+// WithMaxElapsed expires. Always pair it with a ctx deadline or WithMaxElapsed.
+func WithUnlimitedAttempts() Option {
+	return func(c *config) {
+		c.maxAttempts = 0
 	}
 }
 
@@ -178,17 +188,17 @@ func DoValue[T any](ctx context.Context, fn func(context.Context) (T, error), op
 	}
 
 	var lastErr error
-	for attempt := 1; attempt <= cfg.maxAttempts; attempt++ {
+	for attempt := 1; cfg.maxAttempts == 0 || attempt <= cfg.maxAttempts; attempt++ {
 		val, err := fn(ctx)
 		if err == nil {
 			return val, nil
 		}
 		lastErr = err
-		if IsPermanent(err) || !cfg.retryIf(err) || attempt == cfg.maxAttempts {
+		if IsPermanent(err) || !cfg.retryIf(err) || (cfg.maxAttempts > 0 && attempt == cfg.maxAttempts) {
 			return zero, err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return zero, ctxErr
+			return zero, joinContextErr(ctxErr, lastErr)
 		}
 		delay := cfg.backoff.Next(attempt)
 		if delay < 0 {
@@ -202,10 +212,17 @@ func DoValue[T any](ctx context.Context, fn func(context.Context) (T, error), op
 			})
 		}
 		if err := sleep(ctx, delay); err != nil {
-			return zero, err
+			return zero, joinContextErr(err, lastErr)
 		}
 	}
 	return zero, lastErr
+}
+
+func joinContextErr(ctxErr, lastErr error) error {
+	if lastErr == nil || errors.Is(lastErr, ctxErr) {
+		return ctxErr
+	}
+	return errors.Join(ctxErr, lastErr)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

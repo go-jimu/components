@@ -104,10 +104,12 @@ func (ch *Handler) WithGroup(name string) slog.Handler {
 	return ch.clone(hdl)
 }
 
-// Apply applies opt to the handler. It is safe to call concurrently with
-// logging.
+// Apply applies opt to the handler. A nil opt is ignored. It is safe to call
+// concurrently with logging.
 func (ch *Handler) Apply(opt HandlerOption) {
-	opt(ch)
+	if opt != nil {
+		opt(ch)
+	}
 }
 
 // WithHandleFunc adds fn to the Handler's HandleFuncs. A nil fn is ignored.

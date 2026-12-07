@@ -53,14 +53,14 @@ func (g *Gate) Begin(ctx context.Context) (stopCtx, workCtx context.Context, don
 	var once sync.Once
 	done = func() {
 		once.Do(func() {
+			stopCancel()
+			workCancel()
 			g.mu.Lock()
 			g.running = false
 			g.stopCancel = nil
 			g.workCancel = nil
 			g.mu.Unlock()
 			close(doneCh)
-			stopCancel()
-			workCancel()
 		})
 	}
 	return stopCtx, workCtx, done, nil

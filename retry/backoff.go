@@ -65,7 +65,8 @@ type exponentialBackoff struct {
 	randFn func(int64) int64
 }
 
-// Exponential returns an exponential Backoff configured by cfg. See "Backoff".
+// Exponential returns an exponential Backoff configured by cfg. Factor values
+// <= 1 (or NaN/Inf) default to 2.0. See "Backoff".
 func Exponential(cfg ExponentialConfig) Backoff {
 	minDelay := cfg.Min
 	if minDelay <= 0 {

@@ -309,3 +309,167 @@ func TestGroupRunEscalatesFatalRunnerError(t *testing.T) {
 		t.Fatalf("events = %v, want [start:outbox stop:outbox]", gotEvents)
 	}
 }
+
+func TestAdaptOnFatalCanCallShutdownWithoutDeadlock(t *testing.T) {
+	boom := errors.New("fatal")
+	r := &fakeRunner{
+		onRun: func(context.Context, context.Context) error { return boom },
+	}
+	done := make(chan error, 1)
+	var svc lifecycle.Service
+	svc = lifecycle.Adapt("fatal-svc", r, lifecycle.WithOnFatal(func(_ string, _ error) {
+		done <- svc.Shutdown(context.Background())
+	}))
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Shutdown from onFatal = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("deadlock when onFatal invoked Shutdown")
+	}
+}
+
+type blockingStartService struct {
+	entered chan struct{}
+	release chan struct{}
+	stopped chan struct{}
+}
+
+func (s *blockingStartService) Start(context.Context) error {
+	close(s.entered)
+	<-s.release
+	return nil
+}
+
+func (s *blockingStartService) Shutdown(context.Context) error {
+	close(s.stopped)
+	return nil
+}
+
+func TestGroupConcurrentStartAndShutdownDrainsAllStarted(t *testing.T) {
+	svc1 := &blockingStartService{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
+	var mu sync.Mutex
+	var events []string
+	svc2 := &recordingService{name: "second", mu: &mu, events: &events}
+
+	g := lifecycle.NewGroup()
+	_ = g.Add("first", svc1)
+	_ = g.Add("second", svc2)
+
+	startErr := make(chan error, 1)
+	go func() { startErr <- g.Start(context.Background()) }()
+	<-svc1.entered
+
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- g.Shutdown(context.Background()) }()
+
+	// Release svc1 Start so Group observes stopRequested and lets Shutdown drain svc1 without starting svc2.
+	time.Sleep(10 * time.Millisecond)
+	close(svc1.release)
+
+	if err := <-startErr; !errors.Is(err, lifecycle.ErrStopped) {
+		t.Fatalf("Start = %v, want ErrStopped", err)
+	}
+	if err := <-shutdownErr; err != nil {
+		t.Fatalf("Shutdown = %v", err)
+	}
+	select {
+	case <-svc1.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("svc1 was leaked instead of shut down")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 0 {
+		t.Fatalf("svc2 should not have started: %v", events)
+	}
+}
+
+type slowShutdownService struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *slowShutdownService) Start(context.Context) error { return nil }
+func (s *slowShutdownService) Shutdown(context.Context) error {
+	close(s.entered)
+	<-s.release
+	return nil
+}
+
+func TestGroupConcurrentShutdownWaitsForDrain(t *testing.T) {
+	svc := &slowShutdownService{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	g := lifecycle.NewGroup()
+	_ = g.Add("slow", svc)
+	if err := g.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- g.Shutdown(context.Background()) }()
+	<-svc.entered
+
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- g.Shutdown(context.Background()) }()
+
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second Shutdown returned early (%v) before drain finished", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(svc.release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first Shutdown = %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second Shutdown = %v", err)
+	}
+}
+
+func TestGroupShutdownUnblocksGroupRunAndRejectsLateAdd(t *testing.T) {
+	ready := make(chan struct{})
+	g := lifecycle.NewGroup()
+	_ = g.AddRunner("r", &fakeRunner{
+		onRun: func(stopCtx, _ context.Context) error {
+			close(ready)
+			<-stopCtx.Done()
+			return nil
+		},
+	})
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- g.Run(context.Background()) }()
+	<-ready
+
+	if err := g.Add("late", &recordingService{}); !errors.Is(err, lifecycle.ErrAlreadyRunning) {
+		t.Fatalf("Add while running = %v, want ErrAlreadyRunning", err)
+	}
+
+	if err := g.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown = %v", err)
+	}
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Group.Run = %v, want nil", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Group.Shutdown failed to unblock Group.Run")
+	}
+
+	if err := g.Add("after-stop", &recordingService{}); !errors.Is(err, lifecycle.ErrStopped) {
+		t.Fatalf("Add after stop = %v, want ErrStopped", err)
+	}
+}
