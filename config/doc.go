@@ -33,7 +33,8 @@
 // Load returns the first error from a source, a decode, or a merge, and
 // keeps the previous configuration. Call Load again to retry: each call
 // starts over from the sources, and the sources are watched once. Close
-// stops the watchers.
+// stops the watchers. A configuration read once, such as at startup, sets
+// WithoutWatch: Load then starts no watcher, and Close is not needed.
 //
 // # Placeholders
 //

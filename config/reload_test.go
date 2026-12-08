@@ -383,3 +383,30 @@ func TestCloseStopsEveryWatcherWhenOneFails(t *testing.T) {
 		assert.EqualValues(t, 1, s.stops.Load(), "Stop calls of watcher %d", i)
 	}
 }
+
+// watchCountSource is a scriptedSource that counts its Watch calls.
+type watchCountSource struct {
+	*scriptedSource
+	watches atomic.Int32
+}
+
+func (s *watchCountSource) Watch() (config.Watcher, error) {
+	s.watches.Add(1)
+	return s.scriptedSource.Watch()
+}
+
+// WithoutWatch reads the sources on every Load and never watches them.
+func TestWithoutWatchStartsNoWatcher(t *testing.T) {
+	src := &watchCountSource{scriptedSource: newScriptedSource("port: 80\n")}
+	c := config.New(config.WithSource(src), config.WithoutWatch())
+
+	require.NoError(t, c.Load())
+	src.set("port: 8080\n")
+	require.NoError(t, c.Load())
+
+	port, err := c.Value("port").Int()
+	require.NoError(t, err)
+	assert.Equal(t, int64(8080), port, "Load still reads the sources")
+	assert.Zero(t, src.watches.Load(), "Load watched a source")
+	require.NoError(t, c.Close())
+}
