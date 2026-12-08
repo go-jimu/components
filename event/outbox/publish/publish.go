@@ -2,6 +2,8 @@ package publish
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -16,8 +18,13 @@ import (
 var ErrNilPublisher = errors.New("publish: publisher is nil")
 
 // Outgoing is the integration message translate builds from one event: a
-// message.Message without its ID, which Bind supplies. See "Translation".
+// message.Message without its ID, which Bind derives, see "Message ID". See
+// "Translation".
 type Outgoing struct {
+	// FactID identifies the fact the event records, the same on every
+	// dispatch of that fact; empty means the event has none. See
+	// "Message ID".
+	FactID string
 	// Kind routes the message; empty means message.KindOf(Payload).
 	Kind message.Kind
 	// Payload is the published contract. It must not be nil.
@@ -32,8 +39,8 @@ type Outgoing struct {
 }
 
 // Bind registers E on ob and subscribes, under name, a must-run handler that
-// publishes translate(e) through pub with DeliveryFrom(ctx).Key() as the
-// message ID. It returns ErrNilPublisher for a nil pub,
+// publishes translate(e) through pub, under the message ID "Message ID"
+// describes. It returns ErrNilPublisher for a nil pub,
 // outbox.ErrNilHandler for a nil translate, and the errors of outbox.Bind.
 // See "Usage" and "Failures".
 func Bind[E event.Event](
@@ -49,16 +56,17 @@ func Bind[E event.Event](
 	if translate == nil {
 		return outbox.ErrNilHandler
 	}
-	return outbox.Bind(ob, name, handle(pub, translate), opts...)
+	return outbox.Bind(ob, name, handle(name, pub, translate), opts...)
 }
 
-func handle[E event.Event](pub message.Publisher, translate func(E) Outgoing) func(context.Context, E) error {
+func handle[E event.Event](name string, pub message.Publisher, translate func(E) Outgoing) func(context.Context, E) error {
 	return func(ctx context.Context, e E) error {
 		delivery, ok := outbox.DeliveryFrom(ctx)
 		if !ok {
 			return fmt.Errorf("%w: publish %s: ctx carries no outbox delivery", outbox.ErrPermanent, e.Kind())
 		}
-		msg, err := build(delivery.Key(), translate(e))
+		out := translate(e)
+		msg, err := build(messageID(name, delivery, out.FactID), out)
 		if err != nil {
 			return fmt.Errorf("%w: publish %s: %w", outbox.ErrPermanent, e.Kind(), err)
 		}
@@ -72,6 +80,17 @@ func handle[E event.Event](pub message.Publisher, translate func(E) Outgoing) fu
 // errZeroOccurredAt means translate left Outgoing.OccurredAt zero, which
 // message.New would fill with the time of each attempt.
 var errZeroOccurredAt = errors.New("outgoing OccurredAt is zero")
+
+// messageID returns the Delivery key, or for a fact with an ID, a hash of
+// the binding name and that ID, fixed in length so that any FactID fits an
+// Inbox key.
+func messageID(name string, delivery outbox.Delivery, factID string) string {
+	if factID == "" {
+		return delivery.Key()
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d:%s%s", len(name), name, factID))
+	return hex.EncodeToString(sum[:16])
+}
 
 func build(id string, out Outgoing) (message.Message, error) {
 	if out.OccurredAt.IsZero() {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -189,9 +190,9 @@ func TestBindRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
-// Intent: Outgoing is message.Message without its ID, so a message published
-// through Bind never needs a field Outgoing lacks. A field added to
-// message.Message fails this test until Outgoing carries it too.
+// Intent: Outgoing is message.Message without its ID, plus FactID, so a
+// message published through Bind never needs a field Outgoing lacks. A field
+// added to message.Message fails this test until Outgoing carries it too.
 func TestOutgoingMirrorsMessageWithoutID(t *testing.T) {
 	var accessors []string
 	msgType := reflect.TypeFor[message.Message]()
@@ -202,10 +203,81 @@ func TestOutgoingMirrorsMessageWithoutID(t *testing.T) {
 	}
 	var fields []string
 	for field := range reflect.TypeFor[publish.Outgoing]().Fields() {
-		fields = append(fields, field.Name)
+		if field.Name != "FactID" {
+			fields = append(fields, field.Name)
+		}
 	}
 	slices.Sort(fields)
 	if !slices.Equal(accessors, fields) {
-		t.Errorf("Outgoing fields = %v, want the message.Message accessors but ID: %v", fields, accessors)
+		t.Errorf("Outgoing fields = %v, want the message.Message accessors but ID, plus FactID: %v", fields, accessors)
+	}
+}
+
+// collectingPublisher records every message it publishes.
+type collectingPublisher struct{ published chan message.Message }
+
+func (p collectingPublisher) Publish(_ context.Context, msg message.Message) error {
+	p.published <- msg
+	return nil
+}
+
+// Intent: with a FactID, every dispatch of one fact through one binding
+// publishes the same message ID, so an Inbox drops the re-assertion, while
+// another binding of the fact publishes its own ID; without one, each
+// dispatch publishes a new ID. The ID fits an Inbox key however long the
+// FactID is.
+func TestBindDerivesTheMessageIDFromTheFact(t *testing.T) {
+	ob, manager := newOutbox(t)
+	pub := collectingPublisher{published: make(chan message.Message, 16)}
+	longFact := strings.Repeat("f", 500)
+	outgoing := func(kind message.Kind, factID func(UserCreated) string) func(UserCreated) publish.Outgoing {
+		return func(e UserCreated) publish.Outgoing {
+			return publish.Outgoing{Kind: kind, FactID: factID(e), Payload: wrapperspb.String(e.UserID), OccurredAt: e.OccurredAt}
+		}
+	}
+	fact := func(e UserCreated) string { return longFact + e.UserID }
+	bindings := map[string]func(UserCreated) publish.Outgoing{
+		"user.publish-registered": outgoing("user.v1.Registered", fact),
+		"user.publish-welcomed":   outgoing("user.v1.Welcomed", fact),
+		"user.publish-created":    outgoing("user.v1.Created", func(UserCreated) string { return "" }),
+	}
+	for name, translate := range bindings {
+		if err := publish.Bind(ob, name, pub, translate); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(t, ob)
+
+	created := UserCreated{UserID: "u-1", OccurredAt: time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)}
+	for range 2 { // the same fact, dispatched in two transactions
+		err := manager.Within(context.Background(), func(ctx context.Context) error {
+			return ob.Dispatch(ctx, created)
+		})
+		if err != nil {
+			t.Fatalf("Within: %v", err)
+		}
+	}
+
+	ids := map[message.Kind][]string{}
+	for range 6 {
+		select {
+		case msg := <-pub.published:
+			if len(msg.ID()) > 191 {
+				t.Errorf("message ID of %d bytes, want one that fits an Inbox key", len(msg.ID()))
+			}
+			ids[msg.Kind()] = append(ids[msg.Kind()], msg.ID())
+		case <-time.After(5 * time.Second):
+			t.Fatalf("published %v, want two messages per binding", ids)
+		}
+	}
+	registered, welcomed, plain := ids["user.v1.Registered"], ids["user.v1.Welcomed"], ids["user.v1.Created"]
+	if len(registered) != 2 || registered[0] != registered[1] {
+		t.Errorf("registered IDs = %v, want one ID for both dispatches of the fact", registered)
+	}
+	if len(welcomed) != 2 || welcomed[0] != welcomed[1] || welcomed[0] == registered[0] {
+		t.Errorf("welcomed IDs = %v, want one ID for the fact, other than registered %v", welcomed, registered)
+	}
+	if len(plain) != 2 || plain[0] == plain[1] {
+		t.Errorf("IDs without a FactID = %v, want one per dispatch", plain)
 	}
 }
