@@ -100,7 +100,7 @@ func TestHandleClassifiesFailures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := handle(tt.pub, tt.translate)(tt.ctx, userCreated{UserID: "u-1", OccurredAt: occurredAt})
+			err := handle("h", tt.pub, tt.translate)(tt.ctx, userCreated{UserID: "u-1", OccurredAt: occurredAt})
 			if err == nil {
 				t.Fatal("handle = nil, want an error")
 			}

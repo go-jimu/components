@@ -1,5 +1,16 @@
 # Change log
 
+## v1.0.6
+
+- Added: `event/outbox/publish.Outgoing.FactID` (go-jimu/components#118).
+  translate sets it to the identity of the fact the event records, the same
+  on every dispatch of that fact, and `Bind` derives the message ID from a
+  fixed-length hash of the binding's name and the FactID instead of the
+  Delivery key. A consumer's Inbox then drops the same fact dispatched again
+  in another transaction, such as by a sweep that re-asserts it, while two
+  bindings of one fact still publish different IDs and a long FactID still
+  fits an Inbox key. An empty FactID keeps the Delivery key.
+
 ## v1.0.5
 
 - Changed (breaking for `outbox.Store` adapters): `event/outbox.Store` gains
