@@ -12,7 +12,6 @@ import (
 
 	"github.com/go-jimu/components/event"
 	"github.com/go-jimu/components/event/outbox"
-	"github.com/go-jimu/components/internal/conformance"
 	"github.com/go-jimu/components/transaction"
 )
 
@@ -462,7 +461,7 @@ var storeCases = []struct {
 		}
 	}},
 	{"KeysCompareExactly", func(t *testing.T, s *suite) {
-		keys := conformance.KeyVariants()
+		keys := keyVariants()
 		var byID []outbox.Record
 		for _, key := range keys {
 			s.insert(s.record(key))
@@ -635,4 +634,21 @@ func sameIDs(got []outbox.Record, want ...outbox.Record) bool {
 	slices.Sort(g)
 	slices.Sort(w)
 	return slices.Equal(g, w)
+}
+
+// keyVariants returns keys that are pairwise different strings that a
+// database collation may still compare as equal: they differ only in letter
+// case, a trailing space, an accent, or Unicode normalization. A Store that
+// compares keys byte for byte keeps every one apart. Each is at most six
+// characters long, so it fits every key column. The inbox, idempotency, and
+// outbox suites keep the same list.
+func keyVariants() []string {
+	return []string{
+		"Key-\u00e9",  // é precomposed
+		"key-\u00e9",  // letter case, which case-insensitive collations fold
+		"KEY-\u00c9",  // letter case of the accented letter too
+		"Key-\u00e9 ", // trailing space, which PAD SPACE collations ignore
+		"Key-e\u0301", // é decomposed, which normalizing comparisons equate
+		"Key-e",       // no accent, which accent-insensitive collations equate
+	}
 }

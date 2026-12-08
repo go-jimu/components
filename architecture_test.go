@@ -31,7 +31,6 @@ var packageLayers = map[string]layer{
 	"encoding":                    layerL0,
 	"event":                       layerL0,
 	"fsm":                         layerL0,
-	"internal/conformance":        layerL0,
 	"lifecycle":                   layerL0,
 	"observe":                     layerL0,
 	"retry":                       layerL0,
