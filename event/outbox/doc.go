@@ -16,14 +16,12 @@
 //
 // # Runtime composition
 //
-// An Outbox keeps its records in one table, through its Store, and use cases
-// dispatch to it in Within of the transaction.Manager of that table's
-// database; a dispatch in another database's transaction fails, see
-// "Dispatch". Give each Outbox its own table, also for several Outboxes on one
-// database, such as with a technology adapter's table option: the Relay takes
-// the handler names it finds in its table for its own, and at start logs
-// another Outbox's records as "outbox records of an unsubscribed handler", see
-// "Relay". Outbox implements event.Dispatcher and lifecycle.Runner:
+// An Outbox keeps its records in one table of one database, through its
+// Store, and use cases dispatch to it in Within of that database's
+// transaction.Manager. Give each Outbox its own table, also next to another
+// Outbox on the same database, such as with a technology adapter's table
+// option: a Relay reports every handler in its table it has not subscribed,
+// see "Relay". Outbox implements event.Dispatcher and lifecycle.Runner:
 //
 //	registry := outbox.NewRegistry()
 //	ob, err := outbox.New(store, registry,     // store from a technology adapter
@@ -42,9 +40,7 @@
 //
 // Dispatch inside the transaction, after the aggregate is saved, and return
 // the error: it means the events cannot be recorded, so the transaction rolls
-// back. It rolls back also when the error is dropped: a failed dispatch
-// registers a BeforeCommit hook that returns the same error, so the
-// transaction never commits without its events.
+// back.
 //
 //	return manager.Within(ctx, func(ctx context.Context) error {
 //		if err := repo.Save(ctx, order); err != nil {
@@ -70,17 +66,19 @@
 // DispatchAll accepts all of its events or none. It returns:
 //   - transaction.ErrNoTransaction outside Within, and
 //     transaction.ErrTransactionDone on a ctx kept past its transaction;
-//   - transaction.ErrForeignTransaction in a transaction of a database other
-//     than the Store's, for events a must-run handler listens to. The first
-//     such dispatch of a transaction asks Store.CheckTransaction, so the
-//     error comes from the dispatch rather than from the Insert at commit.
-//     Events only WithBestEffort receives need no Store, and dispatch in any
-//     transaction;
+//   - transaction.ErrForeignTransaction in another database's transaction,
+//     when a must-run handler listens to one of the events; events only
+//     WithBestEffort receives dispatch in any transaction;
 //   - ErrInvalidEvent wrapped for a nil event, or one a must-run handler
 //     listens to whose Validate fails, see "Events";
 //   - ErrUnregisteredKind wrapped for an event a must-run handler listens to
 //     whose type is not registered, see "Events";
 //   - ErrDispatchAfterFlush, as above.
+//
+// A failed DispatchAll in a live transaction also fails that transaction's
+// commit with the same error, through a BeforeCommit hook: the business change
+// commits together with its events or not at all, even when fn drops the
+// error.
 //
 // DispatchAll keeps working after Shutdown: the events are recorded unleased,
 // for the Relay of another instance or of the next run.
@@ -226,9 +224,9 @@
 //
 //  1. Insert writes through the adapter's transaction-bound session, so
 //     records commit and roll back with the business data. CheckTransaction
-//     makes the same check that session makes and writes nothing, such as
-//     resolving the session and dropping it: for any ctx, it returns nil
-//     exactly when Insert would not fail for the transaction.
+//     resolves that session and drops it: it returns the session's error,
+//     the one Insert would return, and writes nothing. DispatchAll calls it
+//     on the first must-run dispatch of each transaction.
 //  2. Claim is atomic across processes, as with SELECT ... FOR UPDATE SKIP
 //     LOCKED and an update in one transaction.
 //  3. Fencing: Advance, Complete, Retry, and Fail apply only while the record

@@ -104,8 +104,9 @@ func (o *Outbox) Dispatch(ctx context.Context, e event.Event) error {
 	return o.DispatchAll(ctx, []event.Event{e})
 }
 
-// DispatchAll adds events to the transaction ctx is in, all or none; see
-// "Dispatch" for when to call it and the errors it returns.
+// DispatchAll adds events to the transaction ctx is in, all or none. A
+// failure also fails that transaction's commit. See "Dispatch" for when to
+// call it and the errors it returns.
 func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
 	err := o.dispatch(ctx, events)
 	if err != nil {

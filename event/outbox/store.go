@@ -107,7 +107,7 @@ type Count struct {
 type Store interface {
 	// CheckTransaction returns nil when Insert can write in the transaction
 	// ctx is in, and otherwise the error Insert would return. It writes
-	// nothing.
+	// nothing; see "Writing a store".
 	CheckTransaction(ctx context.Context) error
 	// Insert writes records inside the transaction ctx is in. It returns
 	// transaction.ErrNoTransaction when ctx is in none,
