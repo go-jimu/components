@@ -71,6 +71,14 @@ func scopeOf(ctx context.Context) (*scope, bool) {
 	return s, s != nil
 }
 
+// InTransaction reports whether ctx is in a transaction of any Manager, ended
+// or not. Code that must run at the use case boundary, such as one that calls
+// Within, checks it to fail before doing any work. See "Independent work".
+func InTransaction(ctx context.Context) bool {
+	_, inTx := scopeOf(ctx)
+	return inTx
+}
+
 // Detach returns a ctx that is in no transaction and keeps everything else
 // of ctx: its values, such as the trace and the logger, its deadline, and its
 // cancellation. It returns ctx itself when ctx is in no transaction. See

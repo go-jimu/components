@@ -31,8 +31,8 @@ func WithOnFatal(fn func(name string, err error)) AdaptOption {
 // WithRunContext supplies the context passed to Runner.Run when Start launches
 // it (for example, carrying a component-scoped logger). When nil, Start uses
 // context.Background(). Only its values matter: the adapted Service never
-// cancels it, and ending it drains the Runner as Shutdown would, without a
-// bound.
+// cancels it. Keep it alive: ending it drains Run, and Run returning before
+// Shutdown is reported as fatal (ErrUnexpectedExit for nil).
 func WithRunContext(fn func() context.Context) AdaptOption {
 	return func(c *adaptConfig) {
 		c.runContext = fn
@@ -79,7 +79,7 @@ func Adapt(name string, runner Runner, opts ...AdaptOption) Service {
 // Start launches Run. For a Readier it returns once Run is ready; when Run
 // returns first, Start returns its error (ErrUnexpectedExit for nil), and
 // when ctx ends first, Start stops Run without draining and returns
-// ctx.Err(). A failed Start is final: later calls return ErrStopped.
+// ctx.Err() without waiting for Run to return; Exited closes when it has. A failed Start is final: later calls return ErrStopped.
 func (a *adaptedRunner) Start(ctx context.Context) error {
 	if a.runner == nil {
 		return ErrNilRunner
@@ -266,7 +266,8 @@ func WithShutdownTimeout(d time.Duration) GroupOption {
 }
 
 // WithGroupOnFatal sets a callback invoked whenever a Runner in the Group, or
-// a Service that implements Exiter, stops serving before Shutdown. See
+// a Service that implements Exiter, stops serving before the Group begins
+// shutting down; a later exit goes into the Shutdown error. See
 // "Supervision".
 func WithGroupOnFatal(fn func(name string, err error)) GroupOption {
 	return func(c *groupConfig) {
@@ -280,6 +281,15 @@ type namedService struct {
 	// onFatal is the WithOnFatal callback of an AddRunner entry, which the
 	// Group calls after recording the fatal error.
 	onFatal func(name string, err error)
+	// state is shared by the copies of one entry.
+	state *entryState
+}
+
+// entryState tracks whether an entry's own exit has been reported, guarded by
+// Group.mu: by watch as fatal before the Group began shutting down, or by
+// shutdown as part of the Shutdown or rollback error after.
+type entryState struct {
+	reported bool
 }
 
 type groupState uint8
@@ -363,6 +373,7 @@ func (g *Group) Add(name string, svc Service) error {
 }
 
 func (g *Group) add(entry namedService) error {
+	entry.state = &entryState{}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch g.state {
@@ -398,24 +409,26 @@ func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error
 	return g.add(namedService{name: name, svc: svc, onFatal: cfg.onFatal})
 }
 
-// watch reports entry as failed when it exits before the Group shuts it down.
+// watch reports entry as fatal when it exits before the Group begins shutting
+// down. An exit after that is left to shutdown, which adds it to the Shutdown
+// or rollback error unless it was the entry's own drain.
 func (g *Group) watch(entry namedService, exiter Exiter, exited <-chan struct{}) {
 	select {
 	case <-g.quit:
 		return
 	case <-exited:
 	}
+	g.mu.Lock()
 	select {
 	case <-g.quit:
-		// The Group began shutting down while the entry exited.
+		g.mu.Unlock()
 		return
 	default:
 	}
-	err := exiter.ExitErr()
-	if err == nil {
-		err = ErrUnexpectedExit
-	}
-	wrapped := fmt.Errorf("lifecycle: %s failed: %w", entry.name, err)
+	entry.state.reported = true
+	g.mu.Unlock()
+	wrapped := exitError(entry.name, exiter)
+	err := errors.Unwrap(wrapped)
 	g.fatalSet.Do(func() {
 		g.mu.Lock()
 		g.fatalErr = wrapped
@@ -462,6 +475,16 @@ func (g *Group) Exited() <-chan struct{} {
 // ExitErr returns the first fatal error of an entry, or nil.
 func (g *Group) ExitErr() error {
 	return g.getFatalErr()
+}
+
+// exitError wraps the reason exiter stopped serving, ErrUnexpectedExit for a
+// nil ExitErr, with the entry's name.
+func exitError(name string, exiter Exiter) error {
+	err := exiter.ExitErr()
+	if err == nil {
+		err = ErrUnexpectedExit
+	}
+	return fmt.Errorf("lifecycle: %s failed: %w", name, err)
 }
 
 func (g *Group) closeQuit() {
@@ -514,6 +537,12 @@ func (g *Group) Start(ctx context.Context) error {
 
 		if err := entry.svc.Start(startCtx); err != nil {
 			g.mu.Lock()
+			if g.stopRequested {
+				// Shutdown canceled startCtx and shuts the started entries
+				// down; this entry's Start failed because of it.
+				g.mu.Unlock()
+				return ErrStopped
+			}
 			var toRollback []namedService
 			if !g.stopRequested {
 				// Keep state in groupStarting (and startDone open) while
@@ -527,7 +556,7 @@ func (g *Group) Start(ctx context.Context) error {
 			if len(toRollback) > 0 {
 				g.closeQuit()
 				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
-				rbErr = shutdownReverse(rbCtx, toRollback)
+				rbErr = g.shutdownReverse(rbCtx, toRollback)
 				cancel()
 			}
 
@@ -645,7 +674,7 @@ func (g *Group) Shutdown(ctx context.Context) error {
 	g.startedTaken = true
 	g.mu.Unlock()
 
-	err := errors.Join(waitErr, shutdownReverse(ctx, started))
+	err := errors.Join(waitErr, g.shutdownReverse(ctx, started))
 
 	g.mu.Lock()
 	g.shutdownErr = err
@@ -673,9 +702,9 @@ func (g *Group) isStopRequested() bool {
 	return g.stopRequested
 }
 
-// Run starts the group, blocks until Shutdown is called, ctx ends, or any
-// Runner fails fatally, and then ensures the group is shut down in reverse
-// order. Calling Shutdown(ctx) performs graceful shutdown with the caller's
+// Run starts the group, blocks until Shutdown is called, ctx ends, or an
+// entry fails, and then ensures the group is shut down in reverse order. It
+// returns the fatal error, if any, joined with the shutdown error. Calling Shutdown(ctx) performs graceful shutdown with the caller's
 // budget; ending Run's ctx shuts down within WithShutdownTimeout.
 func (g *Group) Run(ctx context.Context) error {
 	if ctx == nil {
@@ -684,7 +713,7 @@ func (g *Group) Run(ctx context.Context) error {
 	if err := g.Start(ctx); err != nil {
 		if g.isStopRequested() {
 			<-g.shutdownDone
-			return errors.Join(g.getFatalErr(), g.getShutdownErr())
+			return joinErrors(g.getFatalErr(), g.getShutdownErr())
 		}
 		return err
 	}
@@ -693,7 +722,7 @@ func (g *Group) Run(ctx context.Context) error {
 	select {
 	case <-g.stopCh:
 		<-g.shutdownDone
-		return errors.Join(g.getFatalErr(), g.getShutdownErr())
+		return joinErrors(g.getFatalErr(), g.getShutdownErr())
 	case <-ctx.Done():
 	case fatalErr = <-g.fatalCh:
 	}
@@ -701,16 +730,70 @@ func (g *Group) Run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
 	defer cancel()
 	shutdownErr := g.Shutdown(shutdownCtx)
-	return errors.Join(fatalErr, shutdownErr)
+	if fatalErr == nil {
+		// A fatal error recorded while ctx ended is kept.
+		fatalErr = g.getFatalErr()
+	}
+	return joinErrors(fatalErr, shutdownErr)
 }
 
-func shutdownReverse(ctx context.Context, entries []namedService) error {
+// shutdownReverse shuts entries down in reverse order. An entry that already
+// stopped on its own after the Group began shutting down, so watch left it,
+// adds its exit error.
+func (g *Group) shutdownReverse(ctx context.Context, entries []namedService) error {
 	var errs []error
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
+		if err := g.unreportedExit(entry); err != nil {
+			errs = append(errs, err)
+		}
 		if err := entry.svc.Shutdown(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("lifecycle: shutdown %s: %w", entry.name, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// unreportedExit returns the exit error of entry when it has stopped on its
+// own and watch did not report it.
+func (g *Group) unreportedExit(entry namedService) error {
+	exiter, ok := entry.svc.(Exiter)
+	if !ok {
+		return nil
+	}
+	exited := exiter.Exited()
+	if exited == nil {
+		return nil
+	}
+	select {
+	case <-exited:
+	default:
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if entry.state == nil || entry.state.reported {
+		return nil
+	}
+	entry.state.reported = true
+	return exitError(entry.name, exiter)
+}
+
+// joinErrors joins the non-nil errs, returning a single error unwrapped so
+// errors.Is identity holds for callers that join it again.
+func joinErrors(errs ...error) error {
+	var kept []error
+	for _, err := range errs {
+		if err != nil {
+			kept = append(kept, err)
+		}
+	}
+	switch len(kept) {
+	case 0:
+		return nil
+	case 1:
+		return kept[0]
+	default:
+		return errors.Join(kept...)
+	}
 }

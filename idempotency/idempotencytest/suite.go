@@ -256,8 +256,26 @@ var storeCases = []struct {
 			t.Fatalf("Within = %v, want the caller's rollback", err)
 		}
 		// The caller's rollback leaves the release in place.
-		if res, err := h.Store.Acquire(context.Background(), req); err != nil || res.Outcome != idempotency.AcquireNew {
+		res, err := h.Store.Acquire(context.Background(), req)
+		if err != nil || res.Outcome != idempotency.AcquireNew {
 			t.Fatalf("Acquire after a rolled-back caller's Release = (%+v, %v), want AcquireNew", res, err)
+		}
+
+		if err := h.Store.Complete(context.Background(), res.Lease, []byte("done"), base.Add(time.Hour)); err != nil {
+			t.Fatalf("Complete = %v", err)
+		}
+		err = h.Transactor.Within(context.Background(), func(txCtx context.Context) error {
+			if n, err := h.Store.Purge(txCtx, base.Add(2*time.Hour)); err != nil || n != 1 {
+				t.Fatalf("Purge in a transaction = (%d, %v), want 1", n, err)
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatalf("Within = %v, want the caller's rollback", err)
+		}
+		// The caller's rollback leaves the purge in place.
+		if n, err := h.Store.Purge(context.Background(), base.Add(2*time.Hour)); err != nil || n != 0 {
+			t.Fatalf("Purge after a rolled-back caller's Purge = (%d, %v), want 0", n, err)
 		}
 	}},
 	{"PurgeDeletesExpiredOnly", func(t *testing.T, h Harness, base time.Time) {

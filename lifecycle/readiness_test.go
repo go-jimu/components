@@ -3,6 +3,7 @@ package lifecycle_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -409,5 +410,109 @@ func TestGroupExitedIsNilBeforeStartAndClosesWhenDone(t *testing.T) {
 	}
 	if g.ExitErr() != nil {
 		t.Fatalf("ExitErr after a clean Shutdown = %v", g.ExitErr())
+	}
+}
+
+// crashRunner's Run returns its error once crash closes.
+type crashRunner struct {
+	err    error
+	crash  chan struct{}
+	exited chan struct{}
+}
+
+func (r *crashRunner) Run(context.Context) error {
+	<-r.crash
+	close(r.exited)
+	return r.err
+}
+
+func (*crashRunner) Shutdown(context.Context) error { return nil }
+
+// hookService runs onShutdown inside its Shutdown, like a server draining.
+type hookService struct{ onShutdown func() }
+
+func (*hookService) Start(context.Context) error { return nil }
+func (s *hookService) Shutdown(context.Context) error {
+	s.onShutdown()
+	return nil
+}
+
+// Intent: an entry that fails on its own while the Group shuts later entries
+// down is reported exactly once, in the Shutdown error, never dropped.
+func TestExitDuringGroupShutdownIsReportedOnce(t *testing.T) {
+	boom := errors.New("broker session lost")
+	a := &crashRunner{err: boom, crash: make(chan struct{}), exited: make(chan struct{})}
+	var callbacks atomic.Int32
+	g := lifecycle.NewGroup(lifecycle.WithGroupOnFatal(func(string, error) { callbacks.Add(1) }))
+	_ = g.AddRunner("a", a)
+	_ = g.Add("b", &hookService{onShutdown: func() {
+		close(a.crash) // a fails on its own while b drains
+		<-a.exited
+		time.Sleep(10 * time.Millisecond) // let a watcher run, if it would
+	}})
+	ctx, cancel := context.WithCancel(context.Background())
+	runErr := make(chan error, 1)
+	go func() { runErr <- g.Run(ctx) }()
+	<-g.Ready()
+	cancel()
+	err := <-runErr
+	if !errors.Is(err, boom) || strings.Count(err.Error(), boom.Error()) != 1 {
+		t.Fatalf("Run = %v, want %v once", err, boom)
+	}
+	if callbacks.Load() != 0 {
+		t.Fatalf("fatal callbacks = %d, want 0 during shutdown", callbacks.Load())
+	}
+}
+
+// Intent: a fatal exit before shutdown is reported once, not again by the
+// shutdown that follows.
+func TestFatalExitIsNotRepeatedByShutdown(t *testing.T) {
+	boom := errors.New("listener closed")
+	svc := &exitingService{}
+	g := lifecycle.NewGroup()
+	_ = g.Add("server", svc)
+	runErr := make(chan error, 1)
+	go func() { runErr <- g.Run(context.Background()) }()
+	<-g.Ready()
+	svc.exit(boom)
+	err := <-runErr
+	if !errors.Is(err, boom) || strings.Count(err.Error(), boom.Error()) != 1 {
+		t.Fatalf("Run = %v, want %v once", err, boom)
+	}
+}
+
+// Intent: the documented Group.Start result holds with a Readier entry.
+func TestShutdownDuringReadierStartReturnsErrStopped(t *testing.T) {
+	g := lifecycle.NewGroup()
+	_ = g.AddRunner("consumer", &readyRunner{setup: func(stopCtx context.Context) error {
+		<-stopCtx.Done()
+		return stopCtx.Err()
+	}})
+	startErr := make(chan error, 1)
+	go func() { startErr <- g.Start(context.Background()) }()
+	time.Sleep(20 * time.Millisecond)
+	_ = g.Shutdown(context.Background())
+	if err := <-startErr; !errors.Is(err, lifecycle.ErrStopped) {
+		t.Fatalf("Start = %v, want ErrStopped", err)
+	}
+}
+
+type failingShutdown struct{ err error }
+
+func (failingShutdown) Start(context.Context) error      { return nil }
+func (s failingShutdown) Shutdown(context.Context) error { return s.err }
+
+func TestNestedGroupShutdownErrorOnce(t *testing.T) {
+	flush := errors.New("flush failed")
+	inner := lifecycle.NewGroup()
+	_ = inner.Add("db", failingShutdown{err: flush})
+	outer := lifecycle.NewGroup()
+	_ = outer.AddRunner("inner", inner)
+	if err := outer.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	err := outer.Shutdown(context.Background())
+	if !errors.Is(err, flush) || strings.Count(err.Error(), flush.Error()) != 1 {
+		t.Fatalf("Shutdown = %v, want %v once", err, flush)
 	}
 }

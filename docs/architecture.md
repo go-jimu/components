@@ -254,7 +254,7 @@ type Readier interface { // optional on Runner: Run sets up before it serves
 // Gate coordinates two-phase shutdown between Run and Shutdown:
 //   - stopCtx cancels when Shutdown begins or Run's ctx ends (stop taking work);
 //   - workCtx keeps Run's values, not its cancellation, so in-flight handlers
-//     finish; it is canceled only when Shutdown's ctx expires.
+//     finish; it is canceled only when Shutdown's ctx expires or Run exits.
 type Gate struct { /* ... */ }
 func (g *Gate) Begin(ctx context.Context) (stopCtx, workCtx context.Context, done func(), err error)
 func (g *Gate) Shutdown(ctx context.Context) error

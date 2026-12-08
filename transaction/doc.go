@@ -129,6 +129,9 @@
 //		return audits.Save(ctx, entry)
 //	})
 //
+// InTransaction reports whether a ctx is in a transaction, for code that
+// must start at the use case boundary and fails before doing any work.
+//
 // Detached work runs on a second connection while the caller's transaction
 // stays open. It must not wait for rows that transaction has locked: the
 // caller waits for the detached work, and the detached work waits for the

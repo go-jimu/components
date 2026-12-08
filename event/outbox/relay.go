@@ -62,7 +62,7 @@ func (r *relay) run() {
 	r.startup()
 	poll := time.NewTicker(o.cfg.pollInterval)
 	defer poll.Stop()
-	purge := time.NewTicker(min(o.cfg.retention, time.Hour))
+	purge := time.NewTicker(r.purgeInterval())
 	defer purge.Stop()
 
 	r.claim()
@@ -193,10 +193,19 @@ func (r *relay) releaseWithCtx(releaseCtx context.Context, records []Record) boo
 	return true
 }
 
+func (r *relay) purgeInterval() time.Duration {
+	return min(r.outbox.cfg.retention, time.Hour)
+}
+
+// purge deletes expired records; one run is bounded by the purge interval, so
+// a hung store cannot hold up the loop or the drain.
 func (r *relay) purge() {
-	o, ctx := r.outbox, r.execCtx
-	if _, err := o.store.Purge(ctx, time.Now().Add(-o.cfg.retention)); err != nil && ctx.Err() == nil {
-		o.logError(ctx, "outbox purge failed", err)
+	o := r.outbox
+	ctx, cancel := context.WithTimeout(r.execCtx, r.purgeInterval())
+	defer cancel()
+	// A purge canceled by Shutdown is not a failure; one that timed out is.
+	if _, err := o.store.Purge(ctx, time.Now().Add(-o.cfg.retention)); err != nil && r.execCtx.Err() == nil {
+		o.logError(r.execCtx, "outbox purge failed", err)
 	}
 }
 

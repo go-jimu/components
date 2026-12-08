@@ -50,18 +50,22 @@
 //     cancel in-flight handler contexts and return ctx.Err().
 //
 // Run's ctx carries values, such as a component-scoped logger. Ending it
-// starts the same drain as Shutdown, with no bound: only Shutdown's ctx
-// forces in-flight work to stop. Gate implements this state machine for any
+// starts the same drain as Shutdown: for a Gate-based Runner with no bound,
+// since only Shutdown's ctx forces in-flight work to stop, and for Group.Run
+// within WithShutdownTimeout. Gate implements this state machine for any
 // Runner.
 //
 // # Supervision
 //
 // Group runs a process's components: it starts them in registration order,
 // shuts them down in reverse order (LIFO), and rolls back a partial startup.
-// It fails when an entry stops serving on its own: a Runner added with
-// AddRunner whose Run returns before Shutdown (with Run's error, or
-// ErrUnexpectedExit for nil), or a Service added with Add that implements
-// Exiter and exits before Shutdown. Group.Run is the process entry: it
+// It fails when an entry stops serving on its own before the Group begins
+// shutting down: a Runner added with AddRunner whose Run returns (with Run's
+// error, or ErrUnexpectedExit for nil), or a Service added with Add that
+// implements Exiter and exits. An entry that stops on its own after the Group
+// began shutting down or rolling back adds that error to the Shutdown or
+// Start error instead, so no failure is dropped. Group.Run is the process
+// entry: it
 // returns after such a failure or when its ctx ends, such as one from
 // signal.NotifyContext, shutting down within WithShutdownTimeout. A Group
 // starts once: after a failed Start it is done. A Group is itself an Exiter

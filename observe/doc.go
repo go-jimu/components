@@ -47,12 +47,13 @@
 //	idempotency    execute                   yes                               yes
 //
 // event.outbox handle is a consumer because the Relay runs records that
-// another request committed, on the trace it propagated; advance, retry, and
-// fail store the outcome of one handle as children of its span. event.inmem
-// runs its handlers in the dispatching process, and message.inbox runs inside
-// the message handle span. No component observes the producer side: a broker
-// or task client adapter, such as an OpenTelemetry-instrumented client,
-// records the publish.
+// another request committed, on the trace it propagated. Its store updates,
+// advance, retry, fail, complete, and release, are observed only when they
+// find the lease lost (OutcomeLeaseLost); other store errors are logged.
+// event.inmem runs its handlers in the dispatching process, and message.inbox
+// runs inside the message handle span. No component observes the producer
+// side: a broker or task client adapter, such as an OpenTelemetry-instrumented
+// client, records the publish.
 //
 // A failure is OutcomeRetried only where the component knows a retry
 // follows: event/outbox, which schedules its own retries, and task, whose

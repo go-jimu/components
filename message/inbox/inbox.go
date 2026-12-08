@@ -253,8 +253,9 @@ func (i *Inbox) Middleware(consumer string) message.Middleware {
 	}
 }
 
-// Run periodically purges inbox records older than WithRetention until
-// Shutdown is called or ctx ends. See "Retention".
+// Run periodically purges inbox records older than WithRetention, each run
+// bounded by WithPurgeInterval, until Shutdown or the end of ctx drains it.
+// See "Retention".
 func (i *Inbox) Run(ctx context.Context) error {
 	stopCtx, workCtx, done, err := i.gate.Begin(ctx)
 	if err != nil {
@@ -283,10 +284,15 @@ func (i *Inbox) Shutdown(ctx context.Context) error {
 	return i.gate.Shutdown(ctx)
 }
 
-func (i *Inbox) purge(ctx context.Context) {
+// purge deletes expired records; one run is bounded by WithPurgeInterval, so
+// a hung store cannot hold up the drain.
+func (i *Inbox) purge(workCtx context.Context) {
+	ctx, cancel := context.WithTimeout(workCtx, i.cfg.purgeInterval)
+	defer cancel()
 	cutoff := i.cfg.now().Add(-i.cfg.retention)
-	if _, err := i.store.Purge(ctx, cutoff); err != nil && ctx.Err() == nil {
-		i.cfg.logger.LogAttrs(ctx, slog.LevelError, "inbox purge failed", logging.Error(err))
+	// A purge canceled by Shutdown is not a failure; one that timed out is.
+	if _, err := i.store.Purge(ctx, cutoff); err != nil && workCtx.Err() == nil {
+		i.cfg.logger.LogAttrs(workCtx, slog.LevelError, "inbox purge failed", logging.Error(err))
 	}
 }
 

@@ -683,3 +683,27 @@ func TestDetachFollowsCallerCancellation(t *testing.T) {
 		t.Fatal("detached ctx not canceled with its caller")
 	}
 }
+
+func TestInTransaction(t *testing.T) {
+	manager, _ := newManager(t)
+	if transaction.InTransaction(context.Background()) {
+		t.Fatal("background ctx in a transaction")
+	}
+	var kept context.Context
+	err := manager.Within(context.Background(), func(ctx context.Context) error {
+		kept = ctx
+		if !transaction.InTransaction(ctx) {
+			t.Error("Within's ctx not in a transaction")
+		}
+		if transaction.InTransaction(transaction.Detach(ctx)) {
+			t.Error("detached ctx in a transaction")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !transaction.InTransaction(kept) {
+		t.Error("a kept ctx of an ended transaction must still count, so it never falls back to the pool")
+	}
+}

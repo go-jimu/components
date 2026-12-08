@@ -23,9 +23,19 @@
   first; `Gate.Ready` and `Gate.MarkReady` provide the signal. `Adapt`'s
   Service implements `Exiter`, and `Group` implements both, so a nested
   Group escalates whether added with `Add` or `AddRunner`.
+- Added: `transaction.InTransaction` reports whether a ctx is in a
+  transaction; `ExecuteWithin` uses it to fail before taking the lease.
 - Changed: ending a Gate-based Runner's Run ctx drains like Shutdown instead
-  of canceling in-flight work, matching `Group.Run`; `workCtx` keeps Run's
-  values but not its cancellation, and only Shutdown's ctx forces a stop.
+  of canceling in-flight work, as `Group.Run` already drained; `workCtx`
+  keeps Run's values but not its cancellation, and only Shutdown's ctx forces
+  a stop. The purge loops of `event/outbox`, `message/inbox`, and
+  `idempotency` bound each purge by its interval, so a hung store cannot
+  hold up the drain.
+- Fixed: an entry that stops on its own while a `Group` shuts down or rolls
+  back adds its error to the Shutdown or Start error; a fatal error recorded
+  while `Group.Run`'s ctx ends is returned; `Group.Start` returns
+  `ErrStopped` when a concurrent Shutdown cancels a Readier's Start; a
+  nested Group's shutdown error is reported once.
   `ErrUnexpectedExit` reads "lifecycle: exited before shutdown".
 - Added: `observe.Operation.Role` (go-jimu/components#106), set by each
   component (`RoleConsumer` on message, task, and event/outbox handle), so a
@@ -33,7 +43,8 @@
   names the component-specific attributes; `Component*` and `Action*`
   constants; `AttrKind`, `AttrKey`, `AttrID`, `AttrHandler`, and
   `AttrIdempotencyKey`. The "Observation" table now lists event/outbox
-  advance, retry, and fail, which stay `RoleInternal`.
+  advance, retry, and fail, observed like complete and release only on a
+  lost lease, and they stay `RoleInternal`.
 
 ## v1.0.0
 

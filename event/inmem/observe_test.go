@@ -88,5 +88,11 @@ func TestDispatcherPropagatorAndObserver(t *testing.T) {
 		require.Contains(t, []string{observe.ActionHandle, observe.ActionDispatch}, op.Action)
 		require.Equal(t, observe.RoleInternal, op.Role)
 		require.NotEmpty(t, op.Kind)
+		require.Empty(t, op.ID)
+		if op.Action == observe.ActionHandle {
+			require.NotEmpty(t, op.Handler)
+		} else {
+			require.Empty(t, op.Handler)
+		}
 	}
 }

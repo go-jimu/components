@@ -53,8 +53,10 @@ type Runner interface {
 // watches it and treats an exit before Shutdown as fatal, even with a nil
 // ExitErr. See "Supervision".
 type Exiter interface {
-	// Exited returns a channel closed once the background work Start began
-	// has ended, through Shutdown or on its own. It returns nil before Start.
+	// Exited returns a channel closed once the Service no longer serves as a
+	// whole: the background work Start began has ended, through Shutdown or
+	// on its own, or, for a Group, one entry failed. It returns nil before
+	// Start.
 	Exited() <-chan struct{}
 	// ExitErr returns why the work ended once Exited is closed: nil for a
 	// clean end.

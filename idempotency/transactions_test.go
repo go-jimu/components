@@ -174,3 +174,19 @@ func TestExecuteWithinStoreCallsKeepTrace(t *testing.T) {
 		}
 	}
 }
+
+// sliceCtx is a legal context.Context whose dynamic type is not comparable.
+type sliceCtx struct {
+	context.Context
+	tags []string
+}
+
+func TestExecuteWithinAcceptsNonComparableCtx(t *testing.T) {
+	guard, _, _ := newSpyGuard(t)
+	ctx := sliceCtx{Context: context.Background(), tags: []string{"a"}}
+	_, _, err := guard.ExecuteWithin(ctx, idempotency.Request{Scope: "s", Key: "k", Fingerprint: "f"},
+		func(context.Context) ([]byte, error) { return []byte("ok"), nil })
+	if err != nil {
+		t.Fatalf("ExecuteWithin = %v", err)
+	}
+}

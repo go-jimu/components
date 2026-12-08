@@ -373,7 +373,7 @@ func (g *Guard) ExecuteWithin(
 	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
 	}
-	if transaction.Detach(ctx) != ctx {
+	if transaction.InTransaction(ctx) {
 		return nil, false, transaction.ErrNested
 	}
 	startedAt := time.Now()
@@ -586,8 +586,9 @@ func FingerprintBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Run periodically purges expired records until Shutdown is called or ctx
-// ends. See "Retention".
+// Run periodically purges expired records, each run bounded by
+// WithPurgeInterval, until Shutdown or the end of ctx drains it. See
+// "Retention".
 func (g *Guard) Run(ctx context.Context) error {
 	stopCtx, workCtx, done, err := g.gate.Begin(ctx)
 	if err != nil {
@@ -620,9 +621,14 @@ func (g *Guard) acquireExpiresAt(now time.Time) time.Time {
 	return now.Add(max(g.cfg.ttl, g.cfg.lease))
 }
 
-func (g *Guard) purge(ctx context.Context) {
-	if _, err := g.store.Purge(ctx, g.cfg.now()); err != nil && ctx.Err() == nil {
-		g.cfg.logger.LogAttrs(ctx, slog.LevelError, "idempotency purge failed", logging.Error(err))
+// purge deletes expired records; one run is bounded by WithPurgeInterval, so
+// a hung store cannot hold up the drain.
+func (g *Guard) purge(workCtx context.Context) {
+	ctx, cancel := context.WithTimeout(workCtx, g.cfg.purgeInterval)
+	defer cancel()
+	// A purge canceled by Shutdown is not a failure; one that timed out is.
+	if _, err := g.store.Purge(ctx, g.cfg.now()); err != nil && workCtx.Err() == nil {
+		g.cfg.logger.LogAttrs(workCtx, slog.LevelError, "idempotency purge failed", logging.Error(err))
 	}
 }
 
