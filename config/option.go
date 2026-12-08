@@ -36,6 +36,7 @@ type options struct {
 	merge       Merge
 	lookup      Lookup
 	actualTypes bool
+	noWatch     bool
 }
 
 // WithSource sets the sources, lowest priority first, replacing any set
@@ -43,6 +44,15 @@ type options struct {
 func WithSource(s ...Source) Option {
 	return func(o *options) {
 		o.sources = s
+	}
+}
+
+// WithoutWatch makes Load read the sources without watching them, for a
+// configuration read once at startup: it starts no goroutine, Watch
+// observers see no change, and Close has nothing to stop. See "Sources".
+func WithoutWatch() Option {
+	return func(o *options) {
+		o.noWatch = true
 	}
 }
 

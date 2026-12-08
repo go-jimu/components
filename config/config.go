@@ -32,8 +32,9 @@ type Observer func(string, Value)
 // Config is the merged configuration of its sources. Create it with New.
 type Config interface {
 	// Load reads every source and replaces the whole configuration, then
-	// starts watching the sources on the first success. It returns the first
-	// source, decode, or merge error; call it again to retry. See "Sources".
+	// starts watching the sources on the first success, unless WithoutWatch
+	// is set. It returns the first source, decode, or merge error; call it
+	// again to retry. See "Sources".
 	Load() error
 	// Scan decodes the whole configuration into v, a pointer; see "Scanning".
 	Scan(v interface{}) error
@@ -271,7 +272,7 @@ func (c *config) load() error {
 		return err
 	}
 	c.snapshots = snapshots
-	if len(c.watchers) > 0 {
+	if c.opts.noWatch || len(c.watchers) > 0 {
 		return nil
 	}
 	// Watch after every source is loaded, so a reload always sees a snapshot

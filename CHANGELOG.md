@@ -1,5 +1,14 @@
 # Change log
 
+## v1.0.3
+
+- Fixed: `config/loader.Load` starts no source watcher. It used to start one
+  per source and stop it on return, which left the line "config watcher
+  stopped" in every process's startup log, in slog's default format since it
+  runs before the application's logger exists.
+- Added: `config.WithoutWatch` makes `Load` read the sources without watching
+  them, for a configuration read once; `loader.Load` sets it.
+
 ## v1.0.2
 
 - Changed (breaking): `transaction.Driver` gains `RolledBack(commitErr)`

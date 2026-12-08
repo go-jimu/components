@@ -70,13 +70,12 @@ func Load(v any, opts ...Option) error {
 		sources = append(sources, env.NewOverrideSource(o.EnvVarsPrefix))
 	}
 
+	// A one-shot load watches nothing, so it starts no goroutine to stop.
 	conf := config.New(
 		config.WithSource(sources...),
 		config.WithLookup(envLookup(o.EnvVarsPrefix)),
+		config.WithoutWatch(),
 	)
-	// Load starts source watchers; a one-shot load must stop them. A watcher
-	// that fails to stop does not change the values already scanned into v.
-	defer func() { _ = conf.Close() }()
 	if err = conf.Load(); err != nil {
 		return err
 	}

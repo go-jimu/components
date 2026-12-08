@@ -19,8 +19,9 @@
 // WithProfilesAlias when that variable is unset. An active alias requires
 // WithConfigFilePrefix.
 //
-// Load reads the files once. To react to changes, compose config.New
-// directly; see "Reload" in the config package documentation.
+// Load reads the files once and watches nothing. To react to changes,
+// compose config.New directly; see "Reload" in the config package
+// documentation.
 //
 // # Environment variables
 //

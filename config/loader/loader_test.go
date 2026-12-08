@@ -1,6 +1,8 @@
 package loader_test
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -165,11 +167,15 @@ func TestLoad_DoesNotMergeEnvAsOverrideLayer(t *testing.T) {
 	assert.Equal(t, 80, opt.Server.Port)
 }
 
-// A one-shot Load must stop the watchers started by config.Load.
-func TestLoad_StopsSourceWatchers(t *testing.T) {
+// A one-shot Load starts no source watcher, so it leaves no goroutine behind
+// and logs nothing about stopping one.
+func TestLoad_StartsNoSourceWatcher(t *testing.T) {
 	t.Setenv(loader.ProfilesActiveFromEnvVar, "")
 	dir := t.TempDir()
 	writeConfig(t, dir, "defaults.yml", "name: defaults\n")
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
 	before := runtime.NumGoroutine()
 	for i := 0; i < 20; i++ {
@@ -179,6 +185,7 @@ func TestLoad_StopsSourceWatchers(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		return runtime.NumGoroutine() <= before+2
 	}, time.Second, 10*time.Millisecond)
+	assert.Empty(t, logs.String(), "Load logged at Info or above")
 }
 
 func writeConfig(t *testing.T, dir, name, content string) {

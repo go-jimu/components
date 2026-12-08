@@ -94,4 +94,7 @@ if err := cfg.Watch("server.addr", func(_ string, v config.Value) {
 }
 ```
 
+To read the sources once, as `loader.Load` does, pass `config.WithoutWatch()`:
+`Load` then starts no watcher, and `Close` is not needed.
+
 Rules: "Sources", "Placeholders", "Values", and "Reload" in `config`.
