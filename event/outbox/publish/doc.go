@@ -34,9 +34,9 @@
 // translate maps an event to an Outgoing, which is a message.Message without
 // its ID. It is a plain function of the event: a retry runs it again on the
 // stored event, so it must build the same message from it every time. Take
-// OccurredAt from the event, never from the clock; Bind rejects a zero one,
-// which message.New would fill with the time of each attempt. Kind defaults
-// to message.KindOf(Payload).
+// OccurredAt from the event, never from the clock: a zero one, which
+// message.New would fill with the time of each attempt, fails the record, see
+// "Failures". Kind defaults to message.KindOf(Payload).
 //
 // translate runs on the event as stored in the outbox record, so a record
 // written by an older version runs through the current translate. Treat a
@@ -54,6 +54,11 @@
 //   - the handler runs outside an Outbox Relay, so it has no Delivery;
 //   - translate returns a nil Payload, a Kind that is empty after the
 //     default, or a zero OccurredAt.
+//
+// A panic in translate is not one of them: the Relay recovers it as a
+// transient failure and retries the record forever, so it never shows in
+// Store.Failed. Guard every field an older stored event may lack, such as a
+// nil pointer, instead of dereferencing it.
 //
 // A failed record returns to pending when a Relay that runs its handler
 // starts, so deploying a fixed translate publishes it.

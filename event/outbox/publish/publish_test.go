@@ -23,14 +23,6 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-type UserCreated struct {
-	UserID     string    `json:"user_id"`
-	Name       string    `json:"name"`
-	OccurredAt time.Time `json:"occurred_at"`
-}
-
-func (UserCreated) Kind() event.Kind { return "user.created" }
-
 // recordingPublisher fails the first attempt of every message ID, then
 // records what it publishes.
 type recordingPublisher struct {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/go-jimu/components/event"
 	"github.com/go-jimu/components/event/outbox"
 	"github.com/go-jimu/components/event/outbox/outboxtest"
 	"github.com/go-jimu/components/event/outbox/publish"
@@ -20,6 +21,15 @@ import (
 
 // The example uses wrapperspb.StringValue as the published contract; a
 // service uses its own generated type, such as userv1.UserRegisteredV1.
+
+// UserCreated is the domain event a use case dispatches.
+type UserCreated struct {
+	UserID     string    `json:"user_id"`
+	Name       string    `json:"name"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+func (UserCreated) Kind() event.Kind { return "user.created" }
 
 // userRegistered translates UserCreated into the published contract: a plain
 // function of the event, with OccurredAt taken from it.
