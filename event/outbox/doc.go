@@ -90,8 +90,10 @@
 // success, or when a lease expires mid-run. Write each handler as a
 // reconciler: it reads the aggregate's current state and applies it with a
 // version check, so a rerun or a stale event changes nothing. Deduplicate
-// effects outside the database, such as publishing a message, by
-// DeliveryFrom(ctx).Key(), which is the same on every retry of that event.
+// effects outside the database by DeliveryFrom(ctx).Key(), which is the same
+// on every retry of that event. To publish an integration message, bind the
+// handler with github.com/go-jimu/components/event/outbox/publish.Bind,
+// which makes that key the message ID.
 //
 // Writes in the Store's database can take effect exactly once instead: make
 // them in one transaction of that database, on the ctx Handle received, and

@@ -41,6 +41,12 @@
 //	}
 //	return publisher.Publish(ctx, msg)
 //
+// A message published from a must-run handler of
+// github.com/go-jimu/components/event/outbox is retried with its event, and
+// each retry must carry the same ID for a consumer to deduplicate it: bind
+// such a handler with github.com/go-jimu/components/event/outbox/publish.Bind,
+// which sets the ID, instead of calling New in it.
+//
 // Runtime composition wraps the provider's Publisher once with
 // PropagatingPublisher(pub, propagator), so every message carries the trace of
 // its Publish ctx without each publish site passing WithTrace. A header the

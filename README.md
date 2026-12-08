@@ -76,7 +76,7 @@ _ = group.Run(ctx) // starts in order; drains in reverse (LIFO) on shutdown
 ## Architecture & Package Map
 
 ```text
-L2  Async & Reliability   event/inmem · event/outbox · message · message/inbox · idempotency · task
+L2  Async & Reliability   event/inmem · event/outbox · event/outbox/publish · message · message/inbox · idempotency · task
         │
 L1  Foundation Runtime    logging · config/* · encoding/{json,proto,toml,yaml}
         │
@@ -112,6 +112,7 @@ See [`docs/architecture.md`](docs/architecture.md) for full layering rules, inva
 |---|---|---|
 | [`event/inmem`](event/inmem) | Best-effort in-process event dispatch | Per-key ordered worker pool implementing `lifecycle.Service` |
 | [`event/outbox`](event/outbox) | Transactional outbox & relay | Atomic dispatch with aggregate writes, `Bind[E]`, `MarkDone`, [`outboxtest`](event/outbox/outboxtest) |
+| [`event/outbox/publish`](event/outbox/publish) | Reliable message publishing | `Bind[E]` publishes an integration message keyed by its `Delivery`, the same on every retry |
 | [`message`](message) | Cross-boundary integration messages | Protobuf-first DTOs, `NewHandler[P]`/`Bind[P]`, `Router`, middleware |
 | [`message/inbox`](message/inbox) | Transactional consumer deduplication | `Within`/`JoinTx`/`Middleware`, retention purge, [`inboxtest`](message/inbox/inboxtest) |
 | [`idempotency`](idempotency) | Write-endpoint idempotency guard | Lease-fenced snapshots, SHA-256 `Fingerprint`, `Do`/`DoWithin`, [`idempotencytest`](idempotency/idempotencytest) |

@@ -67,7 +67,8 @@ components/
 ├── event/                        # [L0] Pure domain event contracts (Event/Kind/Events/Handler/Dispatcher)
 │   ├── inmem/                    # [L2] In-memory best-effort worker pool (lifecycle.Service)
 │   └── outbox/                   # [L2] Transactional outbox + Relay (lifecycle.Runner)
-│       └── outboxtest/           # In-memory store + Store conformance suite
+│       ├── outboxtest/           # In-memory store + Store conformance suite
+│       └── publish/              # [L2] Must-run handler publishing a message keyed by its Delivery
 ├── fsm/                          # [L0] Polymorphic finite state machine
 ├── idempotency/                  # [L2] Write-endpoint idempotency state machine
 │   └── idempotencytest/          # In-memory store + Store conformance suite
@@ -88,7 +89,7 @@ components/
 
 ```mermaid
 flowchart TD
-    L2["L2 · Async Collaboration & Transactional Reliability<br/>event/inmem, event/outbox, message, message/inbox, task, idempotency"]
+    L2["L2 · Async Collaboration & Transactional Reliability<br/>event/inmem, event/outbox, event/outbox/publish, message, message/inbox, task, idempotency"]
     L1["L1 · Foundation Runtime<br/>logging, encoding/*, config/*"]
     L0["L0 · Pure stdlib Kernel & Domain Primitives<br/>lifecycle, retry, observe, transaction, event, fsm, validation, encoding"]
 
@@ -102,7 +103,8 @@ flowchart TD
   `transaction`).
 - **One-way layering**: `L0` never imports `L1`/`L2`; `L1` never imports `L2`;
   `L2` sideways edges are allowlisted (`event/outbox/outboxtest` →
-  `event/outbox`, `message/inbox` → `message`, `message/inbox/inboxtest` →
+  `event/outbox`, `event/outbox/publish` → `event/outbox` & `message`,
+  `message/inbox` → `message`, `message/inbox/inboxtest` →
   `message` & `message/inbox`, `idempotency/idempotencytest` → `idempotency`).
 - **Zero heavy SDK redline**: non-test code never imports (directly or transitively)
   `go.opentelemetry.io/*`, `github.com/prometheus/*`, `database/sql`,
@@ -373,11 +375,13 @@ no `init()` global registration.
 
 Around `transaction.Manager`, three symmetric primitives close the write-side
 and read-side reliability loop, each with a `<pkg>test` in-memory store and
-`TestStore` conformance suite:
+`TestStore` conformance suite; `event/outbox/publish` joins the outbox to a
+consumer's inbox:
 
 | Pattern | Package | Responsibility |
 |---|---|---|
 | Transactional Outbox | `event/outbox` (+ `outboxtest`) | Record must-run domain events atomically with aggregate writes and relay them after commit |
+| Reliable Publish | `event/outbox/publish` | Bind a must-run handler that publishes an integration message whose ID is the event's `Delivery` key, so every Relay retry publishes the same message |
 | Transactional Inbox | `message/inbox` (+ `inboxtest`) | Deduplicate `(consumer, message_id)` inside the consumer's local transaction (`Within`, `JoinTx`, `Middleware`, `lifecycle.Runner` purge) |
 | Write Idempotency | `idempotency` (+ `idempotencytest`) | Lease-fenced `in_progress` → `completed` response snapshot state machine with SHA-256 request `Fingerprint` (`Execute`, `ExecuteWithin`, `Do`, `DoWithin`, `lifecycle.Runner` purge) |
 
@@ -386,6 +390,11 @@ and read-side reliability loop, each with a `<pkg>test` in-memory store and
 The package documentation holds each rule; these are the ones the design
 rests on:
 
+- **`event/outbox/publish`**: the message ID is the `Delivery` key and
+  `Outgoing` has no ID field, so every Relay retry of an event publishes the
+  same message, and an Inbox drops the repeats and nothing else. `translate`
+  is a plain function of the stored event, and a zero `OccurredAt` fails the
+  record instead of taking the time of each attempt.
 - **`message/inbox`**: `Store.Record` and `fn` share one transaction, and
   `ErrDuplicate` leaves it committable. `JoinTx` reports the duplicate so the
   use case skips its later writes, and its error fails the whole use case:
