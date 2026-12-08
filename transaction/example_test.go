@@ -125,3 +125,28 @@ func ExampleManager_Within_outcomeUnknown() {
 	// Output:
 	// outcome unknown: read back evidence or report unavailable
 }
+
+// An audit record commits in its own transaction, so the use case's rollback
+// keeps it.
+func ExampleDetach() {
+	driver := &transactiontest.Driver{}
+	manager, _ := transaction.NewManager(driver)
+	audits := accountRepository{manager: manager}
+
+	err := manager.Within(context.Background(), func(ctx context.Context) error {
+		if err := manager.Within(transaction.Detach(ctx), func(ctx context.Context) error {
+			return audits.Save(ctx, "audit")
+		}); err != nil {
+			return err
+		}
+		return errors.New("insufficient funds")
+	})
+	txs := driver.Transactions()
+	fmt.Println(err)
+	fmt.Println("use case:", txs[0].State(), "audit:", txs[1].State())
+
+	// Output:
+	// save audit via transaction
+	// insufficient funds
+	// use case: rolled back audit: committed
+}

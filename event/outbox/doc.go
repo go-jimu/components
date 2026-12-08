@@ -25,9 +25,9 @@
 //		outbox.WithOwner(podName),
 //		outbox.WithBestEffort(inmemDispatcher))
 //	_ = outbox.Bind(ob, "projector", handleOrderPaid) // one-step register + subscribe
-//	go ob.Run(ctx)                                         // or supervise via lifecycle.Adapt
+//	_ = group.AddRunner("outbox", ob)                  // or lifecycle.Adapt for uber/fx
 //	...
-//	_ = ob.Shutdown(shutdownCtx)                           // see "Shutdown"
+//	_ = group.Run(signalCtx)                           // shuts ob down, see "Shutdown"
 //
 // The Outbox is the use cases' event.Dispatcher. Run the Relay in every
 // process that dispatches; Relays of several processes share the records,
@@ -192,9 +192,10 @@
 //
 // # Shutdown
 //
-// Call Shutdown after the servers and workers that dispatch have finished;
-// Shutdown, not canceling Run's ctx, is the graceful stop (see
-// lifecycle.Runner). It cancels polling, including a Claim in flight, releases
+// Call Shutdown after the servers and workers that dispatch have finished.
+// Ending Run's ctx drains the same way without a bound; only Shutdown's ctx
+// cancels running handlers (see "Two-phase shutdown" in package lifecycle).
+// Shutdown cancels polling, including a Claim in flight, releases
 // handed-over records not yet started, and waits for running records. A Claim
 // the store committed just before it was canceled leaves its records to wait
 // for their lease to expire. Dispatches after Shutdown are still recorded,

@@ -33,7 +33,9 @@ func TestDoWithinSuccessReplayAndFingerprintMismatch(t *testing.T) {
 	store := &idempotencytest.Store{Manager: manager}
 
 	var outcomes []observe.Outcome
-	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+	var ops []observe.Operation
+	obs := observe.ObserverFunc(func(ctx context.Context, op observe.Operation) (context.Context, func(observe.Result)) {
+		ops = append(ops, op)
 		return ctx, func(res observe.Result) {
 			outcomes = append(outcomes, res.Outcome)
 		}
@@ -93,6 +95,11 @@ func TestDoWithinSuccessReplayAndFingerprintMismatch(t *testing.T) {
 		t.Fatalf("mismatch err = %v, want ErrFingerprintMismatch", err)
 	}
 
+	// The row of "Observation" in package observe.
+	wantOp := observe.Operation{Component: observe.ComponentIdempotency, Action: observe.ActionExecute, Scope: "user.create", Key: "req-1"}
+	if len(ops) == 0 || ops[0] != wantOp {
+		t.Fatalf("ops = %+v, want first %+v", ops, wantOp)
+	}
 	want := []observe.Outcome{observe.OutcomeSuccess, observe.OutcomeDuplicate, observe.OutcomeConflict}
 	if len(outcomes) != len(want) {
 		t.Fatalf("outcomes = %v, want %v", outcomes, want)

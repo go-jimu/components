@@ -62,7 +62,7 @@ func (r *relay) run() {
 	r.startup()
 	poll := time.NewTicker(o.cfg.pollInterval)
 	defer poll.Stop()
-	purge := time.NewTicker(min(o.cfg.retention, time.Hour))
+	purge := time.NewTicker(r.purgeInterval())
 	defer purge.Stop()
 
 	r.claim()
@@ -180,8 +180,8 @@ func (r *relay) releaseWithCtx(releaseCtx context.Context, records []Record) boo
 			return false
 		}
 		op := observe.Operation{
-			Component: "event.outbox",
-			Action:    "release",
+			Component: observe.ComponentEventOutbox,
+			Action:    observe.ActionRelease,
 			ID:        rec.ID,
 			Handler:   rec.Handler,
 			Attempt:   rec.Attempts,
@@ -193,10 +193,19 @@ func (r *relay) releaseWithCtx(releaseCtx context.Context, records []Record) boo
 	return true
 }
 
+func (r *relay) purgeInterval() time.Duration {
+	return min(r.outbox.cfg.retention, time.Hour)
+}
+
+// purge deletes expired records; one run is bounded by the purge interval, so
+// a hung store cannot hold up the loop or the drain.
 func (r *relay) purge() {
-	o, ctx := r.outbox, r.execCtx
-	if _, err := o.store.Purge(ctx, time.Now().Add(-o.cfg.retention)); err != nil && ctx.Err() == nil {
-		o.logError(ctx, "outbox purge failed", err)
+	o := r.outbox
+	ctx, cancel := context.WithTimeout(r.execCtx, r.purgeInterval())
+	defer cancel()
+	// A purge canceled by Shutdown is not a failure; one that timed out is.
+	if _, err := o.store.Purge(ctx, time.Now().Add(-o.cfg.retention)); err != nil && r.execCtx.Err() == nil {
+		o.logError(r.execCtx, "outbox purge failed", err)
 	}
 }
 
@@ -227,8 +236,9 @@ func (o *Outbox) execute(execCtx context.Context, r Record) {
 	for i := r.Progress; i < len(r.Events); i++ {
 		eventAttrs := append(slices.Clone(attrs), slog.String(observe.AttrEventKind, string(r.Events[i].Kind)), slog.Int("event_index", i))
 		op := observe.Operation{
-			Component: "event.outbox",
-			Action:    "handle",
+			Component: observe.ComponentEventOutbox,
+			Action:    observe.ActionHandle,
+			Role:      observe.RoleConsumer,
 			Kind:      string(r.Events[i].Kind),
 			ID:        r.ID,
 			Handler:   r.Handler,
@@ -278,7 +288,8 @@ func (o *Outbox) execute(execCtx context.Context, r Record) {
 		// verifies the lease still holds before running the next event.
 		if i+1 < len(r.Events) {
 			advanceOp := op
-			advanceOp.Action = "advance"
+			advanceOp.Action = observe.ActionAdvance
+			advanceOp.Role = observe.RoleInternal
 			if !o.record(obsCtx, "outbox progress update failed", func(ctx context.Context) error {
 				return o.store.Advance(ctx, lease, i+1)
 			}, advanceOp, eventAttrs) {
@@ -287,8 +298,8 @@ func (o *Outbox) execute(execCtx context.Context, r Record) {
 		}
 	}
 	completeOp := observe.Operation{
-		Component: "event.outbox",
-		Action:    "complete",
+		Component: observe.ComponentEventOutbox,
+		Action:    observe.ActionComplete,
 		ID:        r.ID,
 		Handler:   r.Handler,
 		Attempt:   r.Attempts,
@@ -328,7 +339,8 @@ func (o *Outbox) retry(execCtx, logCtx context.Context, lease Lease, cause error
 	o.cfg.logger.LogAttrs(logCtx, slog.LevelWarn, "outbox handler failed, retrying",
 		append(attrs, slog.Int64("retry_in_ms", delay.Milliseconds()), logging.Error(cause))...)
 	retryOp := op
-	retryOp.Action = "retry"
+	retryOp.Action = observe.ActionRetry
+	retryOp.Role = observe.RoleInternal
 	o.record(logCtx, "outbox retry update failed", func(ctx context.Context) error {
 		return o.store.Retry(ctx, lease, time.Now().Add(delay), cause.Error())
 	}, retryOp, attrs)
@@ -337,7 +349,8 @@ func (o *Outbox) retry(execCtx, logCtx context.Context, lease Lease, cause error
 func (o *Outbox) fail(ctx context.Context, lease Lease, cause error, op observe.Operation, attrs []slog.Attr) {
 	o.logError(ctx, "outbox record failed permanently", cause, attrs...)
 	failOp := op
-	failOp.Action = "fail"
+	failOp.Action = observe.ActionFail
+	failOp.Role = observe.RoleInternal
 	o.record(ctx, "outbox failure update failed", func(ctx context.Context) error {
 		return o.store.Fail(ctx, lease, cause.Error())
 	}, failOp, attrs)

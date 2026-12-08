@@ -293,10 +293,10 @@ func New(store Store, opts ...Option) (*Guard, error) {
 	}, nil
 }
 
-// Execute runs fn once for req outside any local database transaction and
-// persists the returned bytes as the replay snapshot. A failure releases or
-// holds the lease as "Leases" describes; the error of a held lease matches
-// ErrOutcomeUnknown.
+// Execute runs fn once for req and persists the returned bytes as the replay
+// snapshot, outside any transaction ctx is in: see "Transactions". A failure
+// releases or holds the lease as "Leases" describes; the error of a held
+// lease matches ErrOutcomeUnknown.
 func (g *Guard) Execute(
 	ctx context.Context,
 	req Request,
@@ -305,6 +305,7 @@ func (g *Guard) Execute(
 	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
 	}
+	ctx = transaction.Detach(ctx)
 	startedAt := time.Now()
 	obsCtx, end := g.observe(ctx, req)
 	var result observe.Result
@@ -358,7 +359,8 @@ func (g *Guard) Execute(
 
 // ExecuteWithin runs fn inside the Guard's Transactor (see WithTransactor) and
 // commits Store.Complete in the same transaction. A failure releases or holds
-// the lease as "Leases" describes.
+// the lease as "Leases" describes. It returns transaction.ErrNested, before
+// taking the lease, when ctx is already in a transaction: see "Transactions".
 func (g *Guard) ExecuteWithin(
 	ctx context.Context,
 	req Request,
@@ -370,6 +372,9 @@ func (g *Guard) ExecuteWithin(
 	}
 	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
+	}
+	if transaction.InTransaction(ctx) {
+		return nil, false, transaction.ErrNested
 	}
 	startedAt := time.Now()
 	obsCtx, end := g.observe(ctx, req)
@@ -437,8 +442,8 @@ func (g *Guard) ExecuteWithin(
 
 func (g *Guard) observe(ctx context.Context, req Request) (context.Context, func(observe.Result)) {
 	return observe.Start(ctx, g.cfg.observer, observe.Operation{
-		Component: "idempotency",
-		Action:    "execute",
+		Component: observe.ComponentIdempotency,
+		Action:    observe.ActionExecute,
 		Scope:     req.Scope,
 		Key:       req.Key,
 	})
@@ -581,8 +586,9 @@ func FingerprintBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Run periodically purges expired records until Shutdown is called or ctx
-// ends. See "Retention".
+// Run periodically purges expired records, each run bounded by
+// WithPurgeInterval, until Shutdown or the end of ctx drains it. See
+// "Retention".
 func (g *Guard) Run(ctx context.Context) error {
 	stopCtx, workCtx, done, err := g.gate.Begin(ctx)
 	if err != nil {
@@ -615,9 +621,14 @@ func (g *Guard) acquireExpiresAt(now time.Time) time.Time {
 	return now.Add(max(g.cfg.ttl, g.cfg.lease))
 }
 
-func (g *Guard) purge(ctx context.Context) {
-	if _, err := g.store.Purge(ctx, g.cfg.now()); err != nil && ctx.Err() == nil {
-		g.cfg.logger.LogAttrs(ctx, slog.LevelError, "idempotency purge failed", logging.Error(err))
+// purge deletes expired records; one run is bounded by WithPurgeInterval, so
+// a hung store cannot hold up the drain.
+func (g *Guard) purge(workCtx context.Context) {
+	ctx, cancel := context.WithTimeout(workCtx, g.cfg.purgeInterval)
+	defer cancel()
+	// A purge canceled by Shutdown is not a failure; one that timed out is.
+	if _, err := g.store.Purge(ctx, g.cfg.now()); err != nil && workCtx.Err() == nil {
+		g.cfg.logger.LogAttrs(workCtx, slog.LevelError, "idempotency purge failed", logging.Error(err))
 	}
 }
 

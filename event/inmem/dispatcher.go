@@ -401,8 +401,8 @@ func (d *Dispatcher) reject(ctx context.Context, err error, items []queued) {
 		d.logger.LogAttrs(ctx, slog.LevelError, "domain event dispatch rejected",
 			append(eventAttrs(item), logging.Error(err))...)
 		_, end := observe.Start(ctx, d.observer, observe.Operation{
-			Component: "event.inmem",
-			Action:    "dispatch",
+			Component: observe.ComponentEventInmem,
+			Action:    observe.ActionDispatch,
 			Kind:      string(item.event.Kind()),
 			Key:       item.key,
 		})
@@ -675,8 +675,8 @@ func (d *Dispatcher) handleOne(item queued, entry subscribedHandler) {
 
 	startedAt := time.Now()
 	obsCtx, end := observe.Start(ctx, d.observer, observe.Operation{
-		Component: "event.inmem",
-		Action:    "handle",
+		Component: observe.ComponentEventInmem,
+		Action:    observe.ActionHandle,
 		Kind:      string(ev.Kind()),
 		Key:       item.key,
 		Handler:   handlerName,

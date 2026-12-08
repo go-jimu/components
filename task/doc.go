@@ -105,7 +105,8 @@
 // # Provider adapters
 //
 // An adapter implements Enqueuer, Registrar (usually by wrapping a Router),
-// lifecycle.Service or lifecycle.Runner, and optionally PeriodicRegistrar. Its
+// one of lifecycle.Service (with lifecycle.Exiter when its server can stop on
+// its own) or lifecycle.Runner, and optionally PeriodicRegistrar. Its
 // worker stores ExecutionInfo in the handler's ctx with
 // ContextWithExecutionInfo. task/README.md holds the adapter checklist.
 package task

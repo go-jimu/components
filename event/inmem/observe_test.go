@@ -36,7 +36,11 @@ func TestDispatcherPropagatorAndObserver(t *testing.T) {
 
 	var mu sync.Mutex
 	var outcomes []observe.Outcome
-	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+	var ops []observe.Operation
+	obs := observe.ObserverFunc(func(ctx context.Context, op observe.Operation) (context.Context, func(observe.Result)) {
+		mu.Lock()
+		ops = append(ops, op)
+		mu.Unlock()
 		return ctx, func(res observe.Result) {
 			mu.Lock()
 			outcomes = append(outcomes, res.Outcome)
@@ -77,4 +81,18 @@ func TestDispatcherPropagatorAndObserver(t *testing.T) {
 	require.Contains(t, outcomes, observe.OutcomeSuccess)
 	require.Contains(t, outcomes, observe.OutcomePanic)
 	require.Contains(t, outcomes, observe.OutcomeDropped)
+	// The rows of "Observation" in package observe: handlers and rejected
+	// dispatches stay in this process.
+	for _, op := range ops {
+		require.Equal(t, observe.ComponentEventInmem, op.Component)
+		require.Contains(t, []string{observe.ActionHandle, observe.ActionDispatch}, op.Action)
+		require.Equal(t, observe.RoleInternal, op.Role)
+		require.NotEmpty(t, op.Kind)
+		require.Empty(t, op.ID)
+		if op.Action == observe.ActionHandle {
+			require.NotEmpty(t, op.Handler)
+		} else {
+			require.Empty(t, op.Handler)
+		}
+	}
 }
