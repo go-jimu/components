@@ -94,8 +94,9 @@ func Observing(observer observe.Observer) Middleware {
 		return func(ctx context.Context, msg Message) (err error) {
 			startedAt := time.Now()
 			obsCtx, end := observe.Start(ctx, observer, observe.Operation{
-				Component: "message",
-				Action:    "handle",
+				Component: observe.ComponentMessage,
+				Action:    observe.ActionHandle,
+				Role:      observe.RoleConsumer,
 				Kind:      string(msg.Kind()),
 				ID:        msg.ID(),
 				Key:       msg.Key(),

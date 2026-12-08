@@ -215,8 +215,8 @@ func (i *Inbox) JoinTx(ctx context.Context, consumer, messageID string, fn func(
 
 func (i *Inbox) observe(ctx context.Context, consumer, messageID string) (context.Context, func(observe.Result)) {
 	return observe.Start(ctx, i.cfg.observer, observe.Operation{
-		Component: "message.inbox",
-		Action:    "handle",
+		Component: observe.ComponentMessageInbox,
+		Action:    observe.ActionHandle,
 		Handler:   consumer,
 		ID:        messageID,
 	})

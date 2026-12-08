@@ -131,8 +131,9 @@ func Observing(observer observe.Observer) Middleware {
 				attempt = rc + 1
 			}
 			obsCtx, end := observe.Start(ctx, observer, observe.Operation{
-				Component: "task",
-				Action:    "handle",
+				Component: observe.ComponentTask,
+				Action:    observe.ActionHandle,
+				Role:      observe.RoleConsumer,
 				Kind:      string(t.Kind()),
 				ID:        taskID,
 				Queue:     queue,

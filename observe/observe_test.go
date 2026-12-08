@@ -193,3 +193,42 @@ func TestSafeHelpersAndNops(t *testing.T) {
 		t.Fatal("observe.Extract returned nil")
 	}
 }
+
+func TestOperationAttrKeys(t *testing.T) {
+	tests := []struct {
+		component string
+		want      observe.AttrKeys
+	}{
+		{observe.ComponentEventInmem, observe.AttrKeys{Kind: "event_kind", Key: "event_key", ID: "record_id", Handler: "event_handler"}},
+		{observe.ComponentEventOutbox, observe.AttrKeys{Kind: "event_kind", Key: "event_key", ID: "record_id", Handler: "event_handler"}},
+		{observe.ComponentMessage, observe.AttrKeys{Kind: "message_kind", Key: "message_key", ID: "message_id", Handler: "consumer"}},
+		{observe.ComponentMessageInbox, observe.AttrKeys{Kind: "message_kind", Key: "message_key", ID: "message_id", Handler: "consumer"}},
+		{observe.ComponentTask, observe.AttrKeys{Kind: "task_kind", Key: "key", ID: "task_id", Handler: "handler"}},
+		{observe.ComponentIdempotency, observe.AttrKeys{Kind: "kind", Key: "idempotency_key", ID: "id", Handler: "handler"}},
+		{"cache", observe.AttrKeys{Kind: "kind", Key: "key", ID: "id", Handler: "handler"}},
+		{"", observe.AttrKeys{Kind: "kind", Key: "key", ID: "id", Handler: "handler"}},
+	}
+	for _, tt := range tests {
+		if got := (observe.Operation{Component: tt.component}).AttrKeys(); got != tt.want {
+			t.Errorf("AttrKeys(%q) = %+v, want %+v", tt.component, got, tt.want)
+		}
+	}
+}
+
+func TestRoleString(t *testing.T) {
+	tests := map[observe.Role]string{
+		observe.RoleInternal: "internal",
+		observe.RoleProducer: "producer",
+		observe.RoleConsumer: "consumer",
+		observe.Role(9):      "Role(9)",
+	}
+	for role, want := range tests {
+		if got := role.String(); got != want {
+			t.Errorf("String() = %q, want %q", got, want)
+		}
+	}
+	var zero observe.Operation
+	if zero.Role != observe.RoleInternal {
+		t.Errorf("zero Role = %v, want internal", zero.Role)
+	}
+}

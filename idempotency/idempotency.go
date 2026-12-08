@@ -442,8 +442,8 @@ func (g *Guard) ExecuteWithin(
 
 func (g *Guard) observe(ctx context.Context, req Request) (context.Context, func(observe.Result)) {
 	return observe.Start(ctx, g.cfg.observer, observe.Operation{
-		Component: "idempotency",
-		Action:    "execute",
+		Component: observe.ComponentIdempotency,
+		Action:    observe.ActionExecute,
 		Scope:     req.Scope,
 		Key:       req.Key,
 	})

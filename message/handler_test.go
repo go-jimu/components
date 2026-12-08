@@ -135,7 +135,9 @@ func TestTracePropagationAndObservingMiddleware(t *testing.T) {
 	)
 
 	var gotOutcomes []observe.Outcome
-	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+	var gotOps []observe.Operation
+	obs := observe.ObserverFunc(func(ctx context.Context, op observe.Operation) (context.Context, func(observe.Result)) {
+		gotOps = append(gotOps, op)
 		return ctx, func(res observe.Result) {
 			gotOutcomes = append(gotOutcomes, res.Outcome)
 		}
@@ -166,6 +168,14 @@ func TestTracePropagationAndObservingMiddleware(t *testing.T) {
 	}
 	if seenTrace != "00-msg-trace-1" {
 		t.Fatalf("seenTrace = %v, want 00-msg-trace-1", seenTrace)
+	}
+	// The row of "Observation" in package observe.
+	wantOp := observe.Operation{
+		Component: observe.ComponentMessage, Action: observe.ActionHandle, Role: observe.RoleConsumer,
+		Kind: string(kind), Key: msgOK.Key(), ID: msgOK.ID(),
+	}
+	if len(gotOps) != 1 || gotOps[0] != wantOp {
+		t.Fatalf("ops = %+v, want [%+v]", gotOps, wantOp)
 	}
 
 	msgBad, err := message.New(kind, wrapperspb.String("bad"))

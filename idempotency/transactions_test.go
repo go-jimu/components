@@ -89,6 +89,9 @@ func TestExecuteInsideCallerTransactionSurvivesRollback(t *testing.T) {
 			t.Errorf("fn ctx Current = %v, want ErrNoTransaction", err)
 		}
 		charges++
+		if charges > 1 {
+			return nil, errors.New("charged twice")
+		}
 		return []byte("charged"), nil
 	}
 

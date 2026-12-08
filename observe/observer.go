@@ -2,14 +2,18 @@ package observe
 
 import (
 	"context"
+	"strconv"
 	"time"
 )
 
-// Operation describes a single component operation being observed. See
-// "Observation".
+// Operation describes a single component operation being observed. Kind,
+// Handler, Queue, and Scope take few distinct values, so metrics may label
+// by them; Key, ID, and Attempt identify one piece of work and belong on
+// spans and logs only. See "Observation".
 type Operation struct {
 	Component string
 	Action    string
+	Role      Role
 	Kind      string
 	Key       string
 	ID        string
@@ -17,6 +21,59 @@ type Operation struct {
 	Queue     string
 	Scope     string
 	Attempt   int
+}
+
+// Values of Operation.Component for go-jimu components. See "Observation".
+const (
+	ComponentEventInmem   = "event.inmem"
+	ComponentEventOutbox  = "event.outbox"
+	ComponentMessage      = "message"
+	ComponentMessageInbox = "message.inbox"
+	ComponentTask         = "task"
+	ComponentIdempotency  = "idempotency"
+)
+
+// Values of Operation.Action for go-jimu components. See "Observation".
+const (
+	ActionDispatch = "dispatch"
+	ActionHandle   = "handle"
+	ActionAdvance  = "advance"
+	ActionComplete = "complete"
+	ActionRetry    = "retry"
+	ActionFail     = "fail"
+	ActionRelease  = "release"
+	ActionExecute  = "execute"
+)
+
+// Role places an Operation on an asynchronous boundary, which a tracing
+// backend maps to its span kind. The component sets it, since the same Action
+// crosses a process boundary in one component and not in another. See
+// "Observation".
+type Role uint8
+
+const (
+	// RoleInternal is in-process work, the zero value.
+	RoleInternal Role = iota
+	// RoleProducer hands work to a queue or broker that another process, or
+	// a later run of this one, consumes.
+	RoleProducer
+	// RoleConsumer handles work taken from a queue or broker, continuing the
+	// trace its producer propagated.
+	RoleConsumer
+)
+
+// String returns "internal", "producer", or "consumer".
+func (r Role) String() string {
+	switch r {
+	case RoleInternal:
+		return "internal"
+	case RoleProducer:
+		return "producer"
+	case RoleConsumer:
+		return "consumer"
+	default:
+		return "Role(" + strconv.Itoa(int(r)) + ")"
+	}
 }
 
 // Outcome classifies the result of an Operation.

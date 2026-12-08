@@ -1,5 +1,39 @@
 # Change log
 
+## v1.0.1
+
+- Added: `transaction.Detach` (go-jimu/components#108) returns a ctx in no
+  transaction that keeps every other value, the deadline, and the
+  cancellation, for work that must commit on its own ("Independent work").
+  A Store adapter calls it instead of rebuilding ctx from
+  `context.Background()`, which dropped the trace and the logger.
+- Fixed: `idempotency.Execute` and `Do` run on `transaction.Detach(ctx)`.
+  Inside a caller's transaction their snapshot used to join it, so a
+  rollback after an external call let a retry call the API again once the
+  lease expired.
+- Changed: `idempotency.ExecuteWithin` and `DoWithin` return
+  `transaction.ErrNested` before taking the lease for a ctx already in a
+  transaction. The Guard calls `Store.Acquire`, `Release`, and `Purge` on a
+  ctx in no transaction, and `idempotencytest.TestStore` checks that they
+  commit outside a caller's transaction.
+- Added: `lifecycle.Exiter` and `lifecycle.Readier` (go-jimu/components#107)
+  complete both models: a Service reports an exit after Start, and a Runner
+  reports when Run serves. `Group` fails on an Exiter's exit before
+  Shutdown; `Adapt`'s Start waits for a Readier and fails when Run returns
+  first; `Gate.Ready` and `Gate.MarkReady` provide the signal. `Adapt`'s
+  Service implements `Exiter`.
+- Changed: ending a Gate-based Runner's Run ctx drains like Shutdown instead
+  of canceling in-flight work, matching `Group.Run`; `workCtx` keeps Run's
+  values but not its cancellation, and only Shutdown's ctx forces a stop.
+  `ErrUnexpectedExit` reads "lifecycle: exited before shutdown".
+- Added: `observe.Operation.Role` (go-jimu/components#106), set by each
+  component (`RoleConsumer` on message, task, and event/outbox handle), so a
+  tracer no longer guesses its span kind from Action; `Operation.AttrKeys`
+  names the component-specific attributes; `Component*` and `Action*`
+  constants; `AttrKind`, `AttrKey`, `AttrID`, `AttrHandler`, and
+  `AttrIdempotencyKey`. The "Observation" table now lists event/outbox
+  advance, retry, and fail, which stay `RoleInternal`.
+
 ## v1.0.0
 
 ### Migrating from v0.12

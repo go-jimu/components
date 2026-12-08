@@ -79,7 +79,7 @@ components/
 ├── observe/                      # [L0] Zero-SDK trace propagation & semantic observation hooks
 ├── retry/                        # [L0] General-purpose backoff (with jitter) & conditional retry
 ├── task/                         # [L2] Provider-neutral background & periodic task contracts
-├── transaction/                  # [L0] Local transaction boundary (Within / Hooks / Value)
+├── transaction/                  # [L0] Local transaction boundary (Within / Detach / Hooks / Value)
 │   └── transactiontest/          # In-memory driver
 └── validation/                   # [L0] Specification & Notification helpers
 ```
@@ -226,39 +226,54 @@ var (
     ErrStopped        = errors.New("lifecycle: already stopped")
     ErrNilRunner      = errors.New("lifecycle: runner is nil")
     ErrNilService     = errors.New("lifecycle: service is nil")
-    // ErrUnexpectedExit: Run returned nil before Shutdown, which is a fault.
-    ErrUnexpectedExit = errors.New("lifecycle: runner exited before shutdown")
+    // ErrUnexpectedExit: a component stopped serving before Shutdown without
+    // an error (Run returned nil, or an Exiter exited with nil ExitErr).
+    ErrUnexpectedExit = errors.New("lifecycle: exited before shutdown")
 )
 
+// A supervisor needs three signals: Start succeeded or failed, Shutdown
+// drained, and the component stopped serving on its own. A component picks
+// one model and gets all three.
 type Service interface {
-    Start(ctx context.Context) error
+    Start(ctx context.Context) error // returns once serving, or the setup error
     Shutdown(ctx context.Context) error
+}
+type Exiter interface { // optional on Service: background work can stop on its own
+    Exited() <-chan struct{}
+    ExitErr() error
 }
 
 type Runner interface {
-    Run(ctx context.Context) error
+    Run(ctx context.Context) error // any return before Shutdown is an exit
     Shutdown(ctx context.Context) error
+}
+type Readier interface { // optional on Runner: Run sets up before it serves
+    Ready() <-chan struct{}
 }
 
 // Gate coordinates two-phase shutdown between Run and Shutdown:
-//   - stopCtx cancels immediately on Shutdown (stop taking new work);
-//   - workCtx stays alive while in-flight handlers finish, canceling only if
-//     Shutdown's ctx expires or Run's ctx ends.
+//   - stopCtx cancels when Shutdown begins or Run's ctx ends (stop taking work);
+//   - workCtx keeps Run's values, not its cancellation, so in-flight handlers
+//     finish; it is canceled only when Shutdown's ctx expires.
 type Gate struct { /* ... */ }
 func (g *Gate) Begin(ctx context.Context) (stopCtx, workCtx context.Context, done func(), err error)
 func (g *Gate) Shutdown(ctx context.Context) error
+func (g *Gate) Ready() <-chan struct{}
+func (g *Gate) MarkReady()
 func (g *Gate) Stopped() bool
 
-// Adapt wraps a Runner as a Service with fatal-error escalation (compatible
-// with uber/fx hooks or lifecycle.Group). An early nil return escalates as
-// ErrUnexpectedExit; a Run error during draining is returned by Shutdown.
+// Adapt wraps a Runner as a Service that implements Exiter (for uber/fx hooks
+// or lifecycle.Group). Start waits for a Readier, and fails if Run returns
+// first; an exit after Start escalates through WithOnFatal (nil as
+// ErrUnexpectedExit); a Run error during draining is returned by Shutdown.
 func Adapt(name string, runner Runner, opts ...AdaptOption) Service
 func WithOnFatal(fn func(name string, err error)) AdaptOption
 func WithRunContext(fn func() context.Context) AdaptOption
 
 // Group starts entries in order, rolls back partial startups, shuts down in
-// reverse order (LIFO), and escalates fatal Runner errors. A failed Start is
-// terminal: the Group cannot be started again.
+// reverse order (LIFO), and fails when a Runner or an Exiter Service stops
+// serving on its own. Group.Run(signalCtx) is the process entry: ending its
+// ctx shuts down within WithShutdownTimeout. A failed Start is terminal.
 func NewGroup(opts ...GroupOption) *Group
 func WithShutdownTimeout(d time.Duration) GroupOption
 func WithGroupOnFatal(fn func(name string, err error)) GroupOption
@@ -296,9 +311,18 @@ func Inject(ctx context.Context, propagator Propagator, carrier Carrier)
 func Extract(ctx context.Context, propagator Propagator, carrier Carrier) context.Context
 
 type Operation struct {
-    Component, Action, Kind, Key, ID, Handler, Queue, Scope string
+    Component, Action string // ComponentMessage, ActionHandle, ...
+    Role              Role   // RoleInternal (zero), RoleProducer, RoleConsumer
+    // Kind, Handler, Queue, Scope: few values, metric labels.
+    // Key, ID, Attempt: one piece of work, spans and logs only.
+    Kind, Key, ID, Handler, Queue, Scope string
     Attempt int
 }
+
+// AttrKeys names Kind, Key, ID, and Handler for op.Component (event_kind,
+// message_id, ...), so Observer adapters hardcode no component.
+type AttrKeys struct{ Kind, Key, ID, Handler string }
+func (op Operation) AttrKeys() AttrKeys
 
 type Outcome string // success, retried, permanent, dropped, duplicate, conflict, panic, lease_lost, error
 type Result struct {
@@ -371,4 +395,8 @@ rests on:
   an unknown outcome holds the lease: the record is replayed if the write
   committed and reclaimed after the lease expires if it did not ("Leases" in
   `idempotency`). `ExecuteWithin` / `DoWithin` commit `Store.Complete` with
-  the business writes.
+  the business writes. The lease and the `Execute` / `Do` snapshot commit on
+  their own through `transaction.Detach`, which leaves the caller's
+  transaction behind but keeps the trace, logger, deadline, and cancellation
+  ("Independent work" in `transaction`), so a caller's rollback never erases
+  the evidence of an external call.

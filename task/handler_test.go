@@ -113,7 +113,9 @@ func TestTaskTracePropagationAndObservingMiddleware(t *testing.T) {
 	)
 
 	var outcomes []observe.Outcome
-	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+	var ops []observe.Operation
+	obs := observe.ObserverFunc(func(ctx context.Context, op observe.Operation) (context.Context, func(observe.Result)) {
+		ops = append(ops, op)
 		return ctx, func(res observe.Result) {
 			outcomes = append(outcomes, res.Outcome)
 		}
@@ -150,6 +152,12 @@ func TestTaskTracePropagationAndObservingMiddleware(t *testing.T) {
 	}
 	if seenTrace != "00-task-trace-7" {
 		t.Fatalf("seenTrace = %v, want 00-task-trace-7", seenTrace)
+	}
+	// The row of "Observation" in package observe; ID and Attempt come from
+	// the ExecutionInfo this call does not carry.
+	if len(ops) != 1 || ops[0].Component != observe.ComponentTask || ops[0].Action != observe.ActionHandle ||
+		ops[0].Role != observe.RoleConsumer || ops[0].Kind != "email.welcome.v1" || ops[0].Queue != "mailers" {
+		t.Fatalf("ops = %+v, want one task handle consumer of email.welcome.v1 on mailers", ops)
 	}
 
 	retryCtx := task.ContextWithExecutionInfo(context.Background(), task.NewExecutionInfo(

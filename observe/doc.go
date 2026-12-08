@@ -28,18 +28,31 @@
 // records durations. Logs explain what happened; Observer feeds metrics,
 // traces, and alerts.
 //
-// Components fill these Operation fields and leave the others empty:
+// Components fill these Operation fields, named by the Component* and
+// Action* constants, and leave the others empty. Role is RoleInternal unless
+// the table says otherwise:
 //
-//	Component      Action    Kind  Key  ID                Handler   Queue  Scope  Attempt
-//	event.inmem    dispatch  yes   yes
-//	event.inmem    handle    yes   yes                    handler
-//	event.outbox   handle    yes        record ID         handler                 yes
-//	event.outbox   complete             record ID         handler                 yes
-//	event.outbox   release              record ID         handler                 yes
-//	message        handle    yes   yes  message ID
-//	message.inbox  handle               message ID        consumer
-//	task           handle    yes        task ID                     yes           yes
-//	idempotency    execute         yes                                     yes
+//	Component      Action    Role      Kind  Key  ID          Handler   Queue  Scope  Attempt
+//	event.inmem    dispatch            yes   yes
+//	event.inmem    handle              yes   yes              handler
+//	event.outbox   handle    consumer  yes        record ID   handler                 yes
+//	event.outbox   advance             yes        record ID   handler                 yes
+//	event.outbox   retry               yes        record ID   handler                 yes
+//	event.outbox   fail                yes        record ID   handler                 yes
+//	event.outbox   complete                       record ID   handler                 yes
+//	event.outbox   release                        record ID   handler                 yes
+//	message        handle    consumer  yes   yes  message ID
+//	message.inbox  handle                         message ID  consumer
+//	task           handle    consumer  yes        task ID               yes           yes
+//	idempotency    execute                   yes                               yes
+//
+// event.outbox handle is a consumer because the Relay runs records that
+// another request committed, on the trace it propagated; advance, retry, and
+// fail store the outcome of one handle as children of its span. event.inmem
+// runs its handlers in the dispatching process, and message.inbox runs inside
+// the message handle span. No component observes the producer side: a broker
+// or task client adapter, such as an OpenTelemetry-instrumented client,
+// records the publish.
 //
 // A failure is OutcomeRetried only where the component knows a retry
 // follows: event/outbox, which schedules its own retries, and task, whose
@@ -53,5 +66,20 @@
 //
 // The Attr* constants are the single source of truth for snake_case attribute
 // names shared between structured logs (github.com/go-jimu/components/logging)
-// and metrics/tracing adapters.
+// and metrics/tracing adapters. Names carry their domain, such as event_kind
+// and message_kind, so attributes of nested work never collide in one log
+// line. Operation.AttrKeys maps the fields whose name depends on the
+// component:
+//
+//	Component                  Kind          Key              ID          Handler
+//	event.inmem, event.outbox  event_kind    event_key        record_id   event_handler
+//	message, message.inbox     message_kind  message_key      message_id  consumer
+//	task                       task_kind     key              task_id     handler
+//	idempotency                kind          idempotency_key  id          handler
+//	any other                  kind          key              id          handler
+//
+// The other fields always map to AttrComponent, AttrOperation (Action),
+// AttrQueue, AttrScope, and AttrAttempt. An Observer adapter names attributes
+// with AttrKeys and these constants, and maps Role to its span kind, so it
+// hardcodes no component.
 package observe

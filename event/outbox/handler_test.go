@@ -355,7 +355,11 @@ func TestLeaseLostOnRetryDoesNotDoubleCountHandleAction(t *testing.T) {
 	if len(ops) < 2 {
 		t.Fatalf("ops = %+v, want at least 2 observations", ops)
 	}
-	if ops[0].Action != "handle" || ops[1].Action != "retry" {
+	if ops[0].Action != observe.ActionHandle || ops[1].Action != observe.ActionRetry {
 		t.Fatalf("ops actions = [%q, %q], want [\"handle\", \"retry\"]", ops[0].Action, ops[1].Action)
+	}
+	// handle continues the dispatcher's trace; retry stores its outcome.
+	if ops[0].Role != observe.RoleConsumer || ops[1].Role != observe.RoleInternal {
+		t.Fatalf("ops roles = [%v, %v], want [consumer, internal]", ops[0].Role, ops[1].Role)
 	}
 }

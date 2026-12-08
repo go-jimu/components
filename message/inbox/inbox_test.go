@@ -27,7 +27,11 @@ func TestInboxWithinAndMiddleware(t *testing.T) {
 
 	var mu sync.Mutex
 	var outcomes []observe.Outcome
-	obs := observe.ObserverFunc(func(ctx context.Context, _ observe.Operation) (context.Context, func(observe.Result)) {
+	var ops []observe.Operation
+	obs := observe.ObserverFunc(func(ctx context.Context, op observe.Operation) (context.Context, func(observe.Result)) {
+		mu.Lock()
+		ops = append(ops, op)
+		mu.Unlock()
 		return ctx, func(res observe.Result) {
 			mu.Lock()
 			outcomes = append(outcomes, res.Outcome)
@@ -94,6 +98,13 @@ func TestInboxWithinAndMiddleware(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	// The row of "Observation" in package observe.
+	wantOp := observe.Operation{Component: observe.ComponentMessageInbox, Action: observe.ActionHandle, ID: "msg-1", Handler: "notification.welcome"}
+	for _, op := range ops {
+		if op != wantOp {
+			t.Fatalf("op = %+v, want %+v", op, wantOp)
+		}
+	}
 	want := []observe.Outcome{observe.OutcomeError, observe.OutcomeSuccess, observe.OutcomeDuplicate}
 	if len(outcomes) != len(want) {
 		t.Fatalf("outcomes = %v, want %v", outcomes, want)
