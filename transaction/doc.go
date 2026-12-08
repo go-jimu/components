@@ -11,6 +11,9 @@
 //   - Writing a repository: "Repositories".
 //   - Writing code that works inside a transaction it does not own, such as
 //     an event dispatcher: "Hooks", "Transaction values".
+//   - Writing work that must commit on its own even inside a caller's
+//     transaction, such as an idempotency lease or an audit record:
+//     "Independent work".
 //   - Writing a technology adapter: "Writing a driver".
 //   - Unit testing code built on a Manager: package transactiontest, an
 //     in-memory Driver.
@@ -34,7 +37,8 @@
 //  2. A panic in fn or in a BeforeCommit hook rolls back and propagates.
 //  3. Transactions do not nest. Within returns ErrNested for a ctx that is
 //     already in a transaction, of this Manager or of another one. Keep one
-//     Within call at the use case boundary and pass its ctx down.
+//     Within call at the use case boundary and pass its ctx down; work that
+//     must commit on its own runs as "Independent work".
 //  4. The ctx of fn belongs to fn: use it sequentially and drop it when fn
 //     returns. After the transaction ends, Current, Value, and hook
 //     registration report ErrTransactionDone for that ctx, so a kept ctx
@@ -110,6 +114,25 @@
 // buffer that several calls inside fn append to and a BeforeCommit hook
 // flushes once. Declare an unexported key type, as for context.WithValue. The
 // value needs no clearing after a commit or a rollback.
+//
+// # Independent work
+//
+// Some work must commit or fail on its own, whatever happens to the
+// transaction of the caller, such as an idempotency lease that other
+// instances must see at once, or an audit record that must survive a
+// rollback. Run it on Detach(ctx): the returned ctx is in no transaction, so
+// repositories use the connection pool and Within opens a new transaction
+// instead of returning ErrNested, while the trace, the logger, the deadline,
+// and the cancellation of ctx stay:
+//
+//	err := transactor.Within(transaction.Detach(ctx), func(ctx context.Context) error {
+//		return audits.Save(ctx, entry)
+//	})
+//
+// Detached work runs on a second connection while the caller's transaction
+// stays open. It must not wait for rows that transaction has locked: the
+// caller waits for the detached work, and the detached work waits for the
+// caller's commit, until the resource's lock wait timeout ends both.
 //
 // # Writing a driver
 //

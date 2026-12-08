@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-jimu/components/transaction"
 	"github.com/go-jimu/components/transaction/transactiontest"
@@ -575,4 +576,110 @@ func TestValuePanicsOnTypeMismatch(t *testing.T) {
 		_, _ = transaction.Value(ctx, bufferKey{}, func() string { return "x" })
 		return nil
 	})
+}
+
+type detachKey struct{}
+
+// Intent: Detach leaves exactly the transaction behind, so independent work
+// keeps the caller's trace, logger, deadline, and cancellation.
+func TestDetachKeepsEverythingButTheTransaction(t *testing.T) {
+	manager, driver := newManager(t)
+	parent, cancel := context.WithCancelCause(context.WithValue(context.Background(), detachKey{}, "trace"))
+	defer cancel(nil)
+	parent, cancelDeadline := context.WithTimeout(parent, time.Hour)
+	defer cancelDeadline()
+
+	err := manager.Within(parent, func(txCtx context.Context) error {
+		outer, err := manager.Current(txCtx)
+		if err != nil {
+			return err
+		}
+		detached := transaction.Detach(txCtx)
+
+		if got := detached.Value(detachKey{}); got != "trace" {
+			t.Errorf("Value = %v, want the caller's value", got)
+		}
+		wantDeadline, _ := parent.Deadline()
+		if got, ok := detached.Deadline(); !ok || !got.Equal(wantDeadline) {
+			t.Errorf("Deadline = %v, %v, want %v", got, ok, wantDeadline)
+		}
+		if _, err := manager.Current(detached); !errors.Is(err, transaction.ErrNoTransaction) {
+			t.Errorf("Current = %v, want ErrNoTransaction", err)
+		}
+		if err := transaction.BeforeCommit(detached, func(context.Context) error { return nil }); !errors.Is(err, transaction.ErrNoTransaction) {
+			t.Errorf("BeforeCommit = %v, want ErrNoTransaction", err)
+		}
+		if err := transaction.AfterCommit(detached, func(context.Context) {}); !errors.Is(err, transaction.ErrNoTransaction) {
+			t.Errorf("AfterCommit = %v, want ErrNoTransaction", err)
+		}
+		if _, err := transaction.Value(detached, detachKey{}, func() int { return 1 }); !errors.Is(err, transaction.ErrNoTransaction) {
+			t.Errorf("Value = %v, want ErrNoTransaction", err)
+		}
+
+		// Independent work opens its own transaction and commits it while the
+		// caller's stays open.
+		err = manager.Within(detached, func(innerCtx context.Context) error {
+			inner, err := manager.Current(innerCtx)
+			if err != nil {
+				return err
+			}
+			if inner == outer {
+				t.Error("inner transaction is the caller's")
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if got := driver.Last().State(); got != transactiontest.Committed {
+			t.Errorf("detached transaction = %v, want committed", got)
+		}
+		joinedErr := manager.WithinOrJoin(detached, func(joinCtx context.Context) error {
+			tx, err := manager.Current(joinCtx)
+			if err == nil && tx == outer {
+				t.Error("WithinOrJoin joined the caller's transaction")
+			}
+			return err
+		})
+		if joinedErr != nil {
+			return joinedErr
+		}
+		// The caller's transaction is untouched.
+		if _, err := manager.Current(txCtx); err != nil {
+			t.Errorf("caller Current = %v, want its open transaction", err)
+		}
+		return errors.New("roll the caller back")
+	})
+	if err == nil {
+		t.Fatal("Within() error = nil, want the caller's rollback error")
+	}
+
+	child := transaction.Detach(parent)
+	if child != parent {
+		t.Error("Detach of a ctx in no transaction returned a new ctx")
+	}
+	cancel(errors.New("stop"))
+	if got := context.Cause(transaction.Detach(parent)); got == nil || got.Error() != "stop" {
+		t.Errorf("Cause = %v, want the caller's cancellation", got)
+	}
+}
+
+// Intent: cancellation of a detached ctx follows the caller after Detach.
+func TestDetachFollowsCallerCancellation(t *testing.T) {
+	manager, _ := newManager(t)
+	parent, cancel := context.WithCancel(context.Background())
+	var detached context.Context
+	err := manager.Within(parent, func(txCtx context.Context) error {
+		detached = transaction.Detach(txCtx)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Within() error = %v", err)
+	}
+	cancel()
+	select {
+	case <-detached.Done():
+	case <-time.After(time.Second):
+		t.Fatal("detached ctx not canceled with its caller")
+	}
 }

@@ -293,10 +293,10 @@ func New(store Store, opts ...Option) (*Guard, error) {
 	}, nil
 }
 
-// Execute runs fn once for req outside any local database transaction and
-// persists the returned bytes as the replay snapshot. A failure releases or
-// holds the lease as "Leases" describes; the error of a held lease matches
-// ErrOutcomeUnknown.
+// Execute runs fn once for req and persists the returned bytes as the replay
+// snapshot, outside any transaction ctx is in: see "Transactions". A failure
+// releases or holds the lease as "Leases" describes; the error of a held
+// lease matches ErrOutcomeUnknown.
 func (g *Guard) Execute(
 	ctx context.Context,
 	req Request,
@@ -305,6 +305,7 @@ func (g *Guard) Execute(
 	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
 	}
+	ctx = transaction.Detach(ctx)
 	startedAt := time.Now()
 	obsCtx, end := g.observe(ctx, req)
 	var result observe.Result
@@ -358,7 +359,8 @@ func (g *Guard) Execute(
 
 // ExecuteWithin runs fn inside the Guard's Transactor (see WithTransactor) and
 // commits Store.Complete in the same transaction. A failure releases or holds
-// the lease as "Leases" describes.
+// the lease as "Leases" describes. It returns transaction.ErrNested, before
+// taking the lease, when ctx is already in a transaction: see "Transactions".
 func (g *Guard) ExecuteWithin(
 	ctx context.Context,
 	req Request,
@@ -370,6 +372,9 @@ func (g *Guard) ExecuteWithin(
 	}
 	if err := validateArgs(req, fn); err != nil {
 		return nil, false, err
+	}
+	if transaction.Detach(ctx) != ctx {
+		return nil, false, transaction.ErrNested
 	}
 	startedAt := time.Now()
 	obsCtx, end := g.observe(ctx, req)

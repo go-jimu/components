@@ -3,7 +3,8 @@
 // duplicate requests, and transaction.ErrOutcomeUnknown.
 //
 // Read by task:
-//   - Protecting a write use case or an external call: "Usage", "Leases".
+//   - Protecting a write use case or an external call: "Usage", "Leases",
+//     "Transactions".
 //   - Computing request parameter fingerprints: "Fingerprints".
 //   - Running periodic cleanup: "Retention".
 //   - Writing a Store adapter: "Writing a store".
@@ -26,7 +27,7 @@
 //	)
 //
 // For non-transactional writes, such as calling an external payment API, use
-// Do or Execute outside any local transaction, and wrap an ambiguous failure,
+// Do or Execute, and wrap an ambiguous failure,
 // such as a gateway timeout, with ErrOutcomeUnknown (see "Leases"). Pass
 // req.Key to an external API that accepts an idempotency key too: once a held
 // lease expires, a retry runs fn again.
@@ -35,6 +36,24 @@
 // custom binary payloads, use ExecuteWithin or Execute directly and compute
 // deterministic fingerprints with FingerprintBytes (for example with
 // proto.MarshalOptions{Deterministic: true}).
+//
+// # Transactions
+//
+// The lease and the snapshot of Execute and Do must outlive any rollback, so
+// they commit on their own:
+//
+//   - Execute and Do run on transaction.Detach(ctx). Called inside a caller's
+//     transaction, Acquire, fn, and Complete commit outside it, and a later
+//     rollback of the caller keeps the snapshot, so a retry replays it
+//     instead of calling the external API again. The trace, logger,
+//     deadline, and cancellation of ctx stay.
+//   - ExecuteWithin and DoWithin own the write transaction. They return
+//     transaction.ErrNested, before taking the lease, for a ctx that is
+//     already in a transaction; call them at the use case boundary.
+//
+// The Guard calls Store.Acquire, Store.Release, and Store.Purge on a ctx in no
+// transaction, and Store.Complete on the ctx of the write transaction in
+// ExecuteWithin and DoWithin.
 //
 // # State machine
 //
@@ -93,9 +112,11 @@
 // A technology adapter implements Store over the database that
 // transaction.Manager runs on:
 //
-//  1. Acquire runs outside any caller transaction on ctx (on the store's own
-//     connection pool) and atomically inserts a new StatusInProgress record (or
-//     reclaims an expired record or expired in-progress lease), checking
+//  1. Acquire commits on its own, outside any transaction ctx is in: run it
+//     on transaction.Detach(ctx), which keeps the trace and the logger, never
+//     on a ctx rebuilt from context.Background(). It atomically inserts a new
+//     StatusInProgress record (or reclaims an expired record or expired
+//     in-progress lease), checking
 //     Fingerprint before returning AcquireCompleted, AcquireInProgress, or
 //     taking over an expired in-progress lease (returning
 //     ErrFingerprintMismatch on mismatch). Acquire must NOT treat an active
@@ -108,10 +129,10 @@
 //     concurrent Acquire cannot steal an expiring lease while commit is in
 //     flight; in another database's transaction it returns
 //     transaction.ErrForeignTransaction.
-//  3. Release runs outside any caller transaction on ctx and deletes a
+//  3. Release commits on its own like Acquire, and deletes a
 //     StatusInProgress record fenced by Lease, returning ErrLeaseLost if
 //     already completed or taken over.
-//  4. Purge runs outside any caller transaction on ctx and deletes records
+//  4. Purge commits on its own like Acquire, and deletes records
 //     whose ExpiresAt < before while preserving active unexpired leases
 //     (StatusInProgress with LeaseUntil >= before).
 //

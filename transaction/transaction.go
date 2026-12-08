@@ -64,9 +64,22 @@ type scope struct {
 	values       map[any]any
 }
 
+// scopeOf returns the transaction ctx is in. A nil *scope, which Detach
+// stores, means no transaction.
 func scopeOf(ctx context.Context) (*scope, bool) {
-	s, ok := ctx.Value(scopeKey{}).(*scope)
-	return s, ok
+	s, _ := ctx.Value(scopeKey{}).(*scope)
+	return s, s != nil
+}
+
+// Detach returns a ctx that is in no transaction and keeps everything else
+// of ctx: its values, such as the trace and the logger, its deadline, and its
+// cancellation. It returns ctx itself when ctx is in no transaction. See
+// "Independent work".
+func Detach(ctx context.Context) context.Context {
+	if _, inTx := scopeOf(ctx); !inTx {
+		return ctx
+	}
+	return context.WithValue(ctx, scopeKey{}, (*scope)(nil))
 }
 
 func (s *scope) end() {

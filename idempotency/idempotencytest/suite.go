@@ -218,6 +218,48 @@ var storeCases = []struct {
 			t.Fatalf("Release completed = %v, want ErrLeaseLost", err)
 		}
 	}},
+	{"AcquireAndReleaseCommitOutsideCallerTransaction", func(t *testing.T, h Harness, base time.Time) {
+		req := idempotency.AcquireRequest{
+			Scope:       "op",
+			Key:         "key-detached",
+			Fingerprint: "fp-1",
+			Owner:       "pod-a",
+			Now:         base,
+			LeaseUntil:  base.Add(time.Minute),
+			ExpiresAt:   base.Add(time.Hour),
+		}
+		rollback := errors.New("caller rolls back")
+		var lease idempotency.Lease
+		err := h.Transactor.Within(context.Background(), func(txCtx context.Context) error {
+			res, err := h.Store.Acquire(txCtx, req)
+			if err != nil || res.Outcome != idempotency.AcquireNew {
+				t.Fatalf("Acquire in a transaction = (%+v, %v), want AcquireNew", res, err)
+			}
+			lease = res.Lease
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatalf("Within = %v, want the caller's rollback", err)
+		}
+		// The caller's rollback leaves the lease in place.
+		if dup, err := h.Store.Acquire(context.Background(), req); err != nil || dup.Outcome != idempotency.AcquireInProgress {
+			t.Fatalf("Acquire after the caller's rollback = (%+v, %v), want AcquireInProgress", dup, err)
+		}
+
+		err = h.Transactor.Within(context.Background(), func(txCtx context.Context) error {
+			if err := h.Store.Release(txCtx, lease); err != nil {
+				t.Fatalf("Release in a transaction = %v", err)
+			}
+			return rollback
+		})
+		if !errors.Is(err, rollback) {
+			t.Fatalf("Within = %v, want the caller's rollback", err)
+		}
+		// The caller's rollback leaves the release in place.
+		if res, err := h.Store.Acquire(context.Background(), req); err != nil || res.Outcome != idempotency.AcquireNew {
+			t.Fatalf("Acquire after a rolled-back caller's Release = (%+v, %v), want AcquireNew", res, err)
+		}
+	}},
 	{"PurgeDeletesExpiredOnly", func(t *testing.T, h Harness, base time.Time) {
 		expiredReq := idempotency.AcquireRequest{
 			Scope: "s", Key: "old", Fingerprint: "f", Owner: "o",
