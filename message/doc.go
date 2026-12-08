@@ -106,7 +106,8 @@
 // A provider adapter:
 //   - maps Kind, ID, OccurredAt, Key, and Headers onto its broker envelope,
 //     such as a topic and record headers;
-//   - owns the broker runtime and implements lifecycle.Runner (Run/Shutdown);
+//   - owns the broker runtime and implements lifecycle.Runner (Run/Shutdown),
+//     and lifecycle.Readier when Run joins the broker before it consumes;
 //   - decodes each payload into the target its PayloadResolver returns, then
 //     routes the message, usually through a Router, which also implements
 //     Subscriber;

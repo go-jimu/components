@@ -8,13 +8,16 @@ import (
 	"github.com/go-jimu/components/lifecycle"
 )
 
-type workerRunner struct {
-	gate  lifecycle.Gate
-	ready chan struct{}
+// consumer is a Readier Runner: Run joins its group, then serves until it is
+// drained.
+type consumer struct {
+	gate lifecycle.Gate
 }
 
-func (w *workerRunner) Run(ctx context.Context) error {
-	stopCtx, _, done, err := w.gate.Begin(ctx)
+func (c *consumer) Ready() <-chan struct{} { return c.gate.Ready() }
+
+func (c *consumer) Run(ctx context.Context) error {
+	stopCtx, workCtx, done, err := c.gate.Begin(ctx)
 	if err != nil {
 		if errors.Is(err, lifecycle.ErrStopped) {
 			return nil
@@ -22,30 +25,34 @@ func (w *workerRunner) Run(ctx context.Context) error {
 		return err
 	}
 	defer done()
-	fmt.Println("runner started")
-	close(w.ready)
-	<-stopCtx.Done()
-	fmt.Println("runner drained")
+	// Join the consumer group on stopCtx here; return its error on failure.
+	fmt.Println("consumer joined")
+	c.gate.MarkReady()
+	<-stopCtx.Done() // poll on stopCtx, handle records on workCtx
+	_ = workCtx
+	fmt.Println("consumer drained")
 	return nil
 }
 
-func (w *workerRunner) Shutdown(ctx context.Context) error {
-	return w.gate.Shutdown(ctx)
+func (c *consumer) Shutdown(ctx context.Context) error {
+	return c.gate.Shutdown(ctx)
 }
 
 func ExampleGroup() {
-	ctx, cancel := context.WithCancel(context.Background())
-	ready := make(chan struct{})
+	// In a real main: signal.NotifyContext(context.Background(), syscall.SIGTERM).
+	ctx, stop := context.WithCancel(context.Background())
+	worker := &consumer{}
 	group := lifecycle.NewGroup()
-	_ = group.AddRunner("worker", &workerRunner{ready: ready})
+	_ = group.AddRunner("consumer", worker)
 
 	go func() {
-		<-ready
-		cancel()
+		<-worker.Ready()
+		stop()
 	}()
-	_ = group.Run(ctx)
+	fmt.Println(group.Run(ctx))
 
 	// Output:
-	// runner started
-	// runner drained
+	// consumer joined
+	// consumer drained
+	// <nil>
 }

@@ -19,9 +19,9 @@ type adaptConfig struct {
 }
 
 // WithOnFatal registers a callback invoked once if the adapted Runner's Run
-// returns before Shutdown is called: with Run's error, or ErrUnexpectedExit
-// when Run returned nil. The callback runs after Run has finished exiting, so
-// it may safely invoke Shutdown.
+// returns after Start succeeded and before Shutdown is called: with Run's
+// error, or ErrUnexpectedExit when Run returned nil. The callback runs after
+// Run has finished exiting, so it may safely invoke Shutdown.
 func WithOnFatal(fn func(name string, err error)) AdaptOption {
 	return func(c *adaptConfig) {
 		c.onFatal = fn
@@ -30,7 +30,9 @@ func WithOnFatal(fn func(name string, err error)) AdaptOption {
 
 // WithRunContext supplies the context passed to Runner.Run when Start launches
 // it (for example, carrying a component-scoped logger). When nil, Start uses
-// context.Background().
+// context.Background(). Only its values matter: the adapted Service never
+// cancels it, and ending it drains the Runner as Shutdown would, without a
+// bound.
 func WithRunContext(fn func() context.Context) AdaptOption {
 	return func(c *adaptConfig) {
 		c.runContext = fn
@@ -45,13 +47,21 @@ type adaptedRunner struct {
 	mu      sync.Mutex
 	started bool
 	stopped bool
+	// serving is set once Start succeeded; only an exit after it is fatal.
+	serving bool
+	exited  bool
 	done    chan struct{}
+	// exitErr is the error Run returned.
+	exitErr error
 	// drainErr is the error Run returned after Shutdown began.
 	drainErr error
 }
 
-// Adapt wraps runner as a Service with managed goroutine lifecycle and fatal
-// error escalation. See "Supervision".
+var _ Exiter = (*adaptedRunner)(nil)
+
+// Adapt wraps runner as a Service with a managed goroutine, readiness, and
+// fatal error escalation. The Service also implements Exiter. See
+// "Readiness" and "Supervision".
 func Adapt(name string, runner Runner, opts ...AdaptOption) Service {
 	cfg := adaptConfig{}
 	for _, opt := range opts {
@@ -66,14 +76,19 @@ func Adapt(name string, runner Runner, opts ...AdaptOption) Service {
 	}
 }
 
+// Start launches Run. For a Readier it returns once Run is ready; when Run
+// returns first, Start returns its error (ErrUnexpectedExit for nil), and
+// when ctx ends first, Start stops Run without draining and returns
+// ctx.Err(). A failed Start is final: later calls return ErrStopped.
 func (a *adaptedRunner) Start(ctx context.Context) error {
 	if a.runner == nil {
 		return ErrNilRunner
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	runCtx := context.Background()
@@ -82,6 +97,7 @@ func (a *adaptedRunner) Start(ctx context.Context) error {
 			runCtx = provided
 		}
 	}
+	readier, waitReady := a.runner.(Readier)
 
 	a.mu.Lock()
 	if a.stopped {
@@ -93,43 +109,86 @@ func (a *adaptedRunner) Start(ctx context.Context) error {
 		return ErrAlreadyRunning
 	}
 	a.started = true
+	a.serving = !waitReady
 	done := make(chan struct{})
 	a.done = done
 	a.mu.Unlock()
 
-	go func() {
-		var err error
-		exited := false
-		defer func() {
-			if !exited {
-				// Run panicked: signal completion and let the panic crash the
-				// process with its original stack.
-				close(done)
-				return
-			}
+	go a.run(runCtx, done)
+
+	if !waitReady {
+		return nil
+	}
+	select {
+	case <-readier.Ready():
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.exited {
+			// Run returned while Start was being told it is ready.
+			a.stopped = true
+			return a.startErrLocked()
+		}
+		a.serving = true
+		return nil
+	case <-done:
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.stopped = true
+		return a.startErrLocked()
+	case <-ctx.Done():
+		a.mu.Lock()
+		a.stopped = true
+		a.mu.Unlock()
+		// Shutdown on an ended ctx stops taking work and cancels in-flight
+		// work at once.
+		_ = a.runner.Shutdown(ctx)
+		return ctx.Err()
+	}
+}
+
+func (a *adaptedRunner) startErrLocked() error {
+	if a.exitErr != nil {
+		return a.exitErr
+	}
+	return ErrUnexpectedExit
+}
+
+func (a *adaptedRunner) run(runCtx context.Context, done chan struct{}) {
+	var err error
+	exited := false
+	defer func() {
+		if !exited {
+			// Run panicked: signal completion and let the panic crash the
+			// process with its original stack.
 			a.mu.Lock()
-			stopped := a.stopped
-			if stopped {
-				a.drainErr = err
-			}
+			a.exited = true
 			a.mu.Unlock()
-			// Signal Run completion before calling onFatal so callbacks that
-			// trigger Shutdown synchronously do not deadlock waiting on done.
 			close(done)
-			if stopped {
-				return
-			}
-			if err == nil {
-				err = ErrUnexpectedExit
-			}
-			if a.cfg.onFatal != nil {
-				a.cfg.onFatal(a.name, err)
-			}
-		}()
-		err = a.runner.Run(runCtx)
-		exited = true
+			return
+		}
+		a.mu.Lock()
+		a.exited = true
+		a.exitErr = err
+		stopped, serving := a.stopped, a.serving
+		if stopped {
+			a.drainErr = err
+		}
+		a.mu.Unlock()
+		// Signal Run completion before calling onFatal so callbacks that
+		// trigger Shutdown synchronously do not deadlock waiting on done.
+		close(done)
+		if stopped || !serving {
+			return
+		}
+		if err == nil {
+			err = ErrUnexpectedExit
+		}
+		if a.cfg.onFatal != nil {
+			a.cfg.onFatal(a.name, err)
+		}
 	}()
-	return nil
+	err = a.runner.Run(runCtx)
+	exited = true
 }
 
 func (a *adaptedRunner) Shutdown(ctx context.Context) error {
@@ -163,6 +222,20 @@ func (a *adaptedRunner) Shutdown(ctx context.Context) error {
 	}
 }
 
+// Exited returns a channel closed once Run has returned, or nil before Start.
+func (a *adaptedRunner) Exited() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.done
+}
+
+// ExitErr returns the error Run returned once Exited is closed.
+func (a *adaptedRunner) ExitErr() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.exitErr
+}
+
 // withDrainErr joins the error Run returned while draining to err.
 func (a *adaptedRunner) withDrainErr(err error) error {
 	a.mu.Lock()
@@ -192,8 +265,9 @@ func WithShutdownTimeout(d time.Duration) GroupOption {
 	}
 }
 
-// WithGroupOnFatal sets a callback invoked whenever any Runner in the Group
-// fails fatally before Shutdown.
+// WithGroupOnFatal sets a callback invoked whenever a Runner in the Group, or
+// a Service that implements Exiter, stops serving before Shutdown. See
+// "Supervision".
 func WithGroupOnFatal(fn func(name string, err error)) GroupOption {
 	return func(c *groupConfig) {
 		c.onFatal = fn
@@ -203,6 +277,9 @@ func WithGroupOnFatal(fn func(name string, err error)) GroupOption {
 type namedService struct {
 	name string
 	svc  Service
+	// onFatal is the WithOnFatal callback of an AddRunner entry, which the
+	// Group calls after recording the fatal error.
+	onFatal func(name string, err error)
 }
 
 type groupState uint8
@@ -216,8 +293,10 @@ const (
 )
 
 // Group starts Services and Runners in registration order and shuts them down
-// in reverse order (LIFO), rolling back partial startups and escalating fatal
-// Runner failures. Group implements both Service and Runner. See "Supervision".
+// in reverse order (LIFO), rolling back partial startups and escalating an
+// entry that stops serving on its own. Group implements both Service and
+// Runner; nest a Group in another with AddRunner, so its fatal errors reach
+// the outer one. See "Supervision".
 type Group struct {
 	cfg           groupConfig
 	mu            sync.Mutex
@@ -230,12 +309,16 @@ type Group struct {
 	startCancel   context.CancelFunc
 	stopCh        chan struct{}
 	stopOnce      sync.Once
-	shutdownDone  chan struct{}
-	shutdownOnce  sync.Once
-	shutdownErr   error
-	fatalCh       chan error
-	fatalErr      error
-	fatalSet      sync.Once
+	// quit closes before any started entry is shut down, by Shutdown or by a
+	// rollback, so watchers ignore the exits that follow.
+	quit         chan struct{}
+	quitOnce     sync.Once
+	shutdownDone chan struct{}
+	shutdownOnce sync.Once
+	shutdownErr  error
+	fatalCh      chan error
+	fatalErr     error
+	fatalSet     sync.Once
 }
 
 var (
@@ -254,6 +337,7 @@ func NewGroup(opts ...GroupOption) *Group {
 	return &Group{
 		cfg:          cfg,
 		stopCh:       make(chan struct{}),
+		quit:         make(chan struct{}),
 		shutdownDone: make(chan struct{}),
 		fatalCh:      make(chan error, 1),
 	}
@@ -265,6 +349,10 @@ func (g *Group) Add(name string, svc Service) error {
 	if svc == nil {
 		return ErrNilService
 	}
+	return g.add(namedService{name: name, svc: svc})
+}
+
+func (g *Group) add(entry namedService) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch g.state {
@@ -276,41 +364,64 @@ func (g *Group) Add(name string, svc Service) error {
 	if g.stopRequested {
 		return ErrStopped
 	}
-	g.entries = append(g.entries, namedService{name: name, svc: svc})
+	g.entries = append(g.entries, entry)
 	return nil
 }
 
-// AddRunner adapts runner and appends it to the group, wiring fatal errors to
-// both the group's escalation channel and any user-provided OnFatal hook.
+// AddRunner adapts runner with Adapt and appends it to the group. An exit of
+// Run before Shutdown fails the Group, and then calls the WithOnFatal
+// callback of opts, if any. It returns ErrNilRunner for a nil runner, and the
+// errors of Add.
 func (g *Group) AddRunner(name string, runner Runner, opts ...AdaptOption) error {
 	if runner == nil {
 		return ErrNilRunner
 	}
-	userCfg := adaptConfig{}
+	cfg := adaptConfig{}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&userCfg)
+			opt(&cfg)
 		}
 	}
-	wrappedOpts := []AdaptOption{
-		WithRunContext(userCfg.runContext),
-		WithOnFatal(func(n string, err error) {
-			wrapped := fmt.Errorf("lifecycle: %s failed: %w", n, err)
-			g.fatalSet.Do(func() {
-				g.mu.Lock()
-				g.fatalErr = wrapped
-				g.mu.Unlock()
-				g.fatalCh <- wrapped
-			})
-			if userCfg.onFatal != nil {
-				userCfg.onFatal(n, err)
-			}
-			if g.cfg.onFatal != nil {
-				g.cfg.onFatal(n, err)
-			}
-		}),
+	// The Group watches the adapted Runner as an Exiter and calls the
+	// callback itself, after it has recorded the fatal error.
+	svc := Adapt(name, runner, WithRunContext(cfg.runContext))
+	return g.add(namedService{name: name, svc: svc, onFatal: cfg.onFatal})
+}
+
+// watch reports entry as failed when it exits before the Group shuts it down.
+func (g *Group) watch(entry namedService, exiter Exiter, exited <-chan struct{}) {
+	select {
+	case <-g.quit:
+		return
+	case <-exited:
 	}
-	return g.Add(name, Adapt(name, runner, wrappedOpts...))
+	select {
+	case <-g.quit:
+		// The Group began shutting down while the entry exited.
+		return
+	default:
+	}
+	err := exiter.ExitErr()
+	if err == nil {
+		err = ErrUnexpectedExit
+	}
+	wrapped := fmt.Errorf("lifecycle: %s failed: %w", entry.name, err)
+	g.fatalSet.Do(func() {
+		g.mu.Lock()
+		g.fatalErr = wrapped
+		g.mu.Unlock()
+		g.fatalCh <- wrapped
+	})
+	if entry.onFatal != nil {
+		entry.onFatal(entry.name, err)
+	}
+	if g.cfg.onFatal != nil {
+		g.cfg.onFatal(entry.name, err)
+	}
+}
+
+func (g *Group) closeQuit() {
+	g.quitOnce.Do(func() { close(g.quit) })
 }
 
 // Start starts every registered entry in registration order. If an entry fails
@@ -370,6 +481,7 @@ func (g *Group) Start(ctx context.Context) error {
 
 			var rbErr error
 			if len(toRollback) > 0 {
+				g.closeQuit()
 				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
 				rbErr = shutdownReverse(rbCtx, toRollback)
 				cancel()
@@ -396,6 +508,11 @@ func (g *Group) Start(ctx context.Context) error {
 			g.started = append(g.started, entry)
 		}
 		g.mu.Unlock()
+		if exiter, ok := entry.svc.(Exiter); ok && !taken {
+			if exited := exiter.Exited(); exited != nil {
+				go g.watch(entry, exiter, exited)
+			}
+		}
 		if taken {
 			orphanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), g.cfg.shutdownTimeout)
 			_ = entry.svc.Shutdown(orphanCtx)
@@ -431,6 +548,7 @@ func (g *Group) Shutdown(ctx context.Context) error {
 	g.mu.Lock()
 	g.stopRequested = true
 	g.stopOnce.Do(func() { close(g.stopCh) })
+	g.closeQuit()
 	if g.startCancel != nil {
 		g.startCancel()
 	}

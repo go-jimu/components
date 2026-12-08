@@ -12,16 +12,19 @@ type Gate struct {
 	mu         sync.Mutex
 	running    bool
 	stopped    bool
+	ready      chan struct{}
+	isReady    bool
 	stopCancel context.CancelFunc
 	workCancel context.CancelFunc
 	done       chan struct{}
 }
 
 // Begin enters a Run call on ctx and returns:
-//   - stopCtx: canceled immediately when Shutdown begins, signaling the loop
+//   - stopCtx: canceled when Shutdown begins or ctx ends, signaling the loop
 //     to stop taking new work;
-//   - workCtx: derived from ctx and kept alive during graceful drain, canceled
-//     only when Shutdown's ctx expires or Run's ctx ends;
+//   - workCtx: for in-flight work; it carries ctx's values but not its
+//     cancellation or deadline, so it stays alive during the drain, and it
+//     is canceled only when Shutdown's ctx expires or Run exits;
 //   - done: must be called (typically via defer) when Run exits.
 //
 // Begin returns ErrAlreadyRunning if another Run is active, or ErrStopped if
@@ -41,8 +44,8 @@ func (g *Gate) Begin(ctx context.Context) (stopCtx, workCtx context.Context, don
 		return nil, nil, nil, ErrStopped
 	}
 
-	workCtx, workCancel := context.WithCancel(ctx)
-	stopCtx, stopCancel := context.WithCancel(workCtx)
+	workCtx, workCancel := context.WithCancel(context.WithoutCancel(ctx))
+	stopCtx, stopCancel := context.WithCancel(ctx)
 	doneCh := make(chan struct{})
 
 	g.running = true
@@ -110,6 +113,32 @@ func (g *Gate) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		workCancel()
 		return ctx.Err()
+	}
+}
+
+// Ready returns a channel closed once MarkReady is called. A Runner that
+// implements Readier with a Gate returns it from its Ready method. See
+// "Readiness".
+func (g *Gate) Ready() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ready == nil {
+		g.ready = make(chan struct{})
+	}
+	return g.ready
+}
+
+// MarkReady closes the channel Ready returns. Run calls it once its setup
+// succeeded and it serves; later calls do nothing. See "Readiness".
+func (g *Gate) MarkReady() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.ready == nil {
+		g.ready = make(chan struct{})
+	}
+	if !g.isReady {
+		g.isReady = true
+		close(g.ready)
 	}
 }
 

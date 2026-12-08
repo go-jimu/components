@@ -92,8 +92,10 @@ complete when it answers each item:
       and `MaxRetry`, `Logging` logs every failure at Error.
 - [ ] Whether handlers and periodic tasks can be registered after the worker
       starts, and how duplicate periodic names are detected in one registrar.
-- [ ] How startup, two-phase shutdown, and fatal runtime errors follow
-      `github.com/go-jimu/components/lifecycle`.
+- [ ] Which one of `lifecycle.Service` or `lifecycle.Runner` the worker and
+      scheduler implement (never both), and how they report startup failure
+      (`Start`'s error, or `lifecycle.Readier`), two-phase shutdown, and a
+      runtime that stops on its own (`lifecycle.Exiter`, or `Run` returning).
 
 The worker side wraps a `Router`: for each delivery it stores `ExecutionInfo`
 in ctx, rebuilds the `Task`, and maps `ErrPermanent` to the provider's own
