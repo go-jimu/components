@@ -72,6 +72,30 @@ var storeCases = []struct {
 			t.Fatalf("other consumer Record = %v", err)
 		}
 	}},
+	{"RecordComparesKeysExactly", func(t *testing.T, h Harness, base time.Time) {
+		record := func(consumer, messageID string) error {
+			return h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+				return h.Store.Record(ctx, consumer, messageID, base)
+			})
+		}
+		keys := keyVariants()
+		for _, key := range keys {
+			if err := record("consumer-a", key); err != nil {
+				t.Fatalf("Record(consumer-a, %q) = %v, want nil: message IDs compare byte for byte", key, err)
+			}
+			if err := record(key, "msg-1"); err != nil {
+				t.Fatalf("Record(%q, msg-1) = %v, want nil: consumers compare byte for byte", key, err)
+			}
+		}
+		for _, key := range keys {
+			if err := record("consumer-a", key); !errors.Is(err, inbox.ErrDuplicate) {
+				t.Fatalf("Record(consumer-a, %q) again = %v, want ErrDuplicate", key, err)
+			}
+			if err := record(key, "msg-1"); !errors.Is(err, inbox.ErrDuplicate) {
+				t.Fatalf("Record(%q, msg-1) again = %v, want ErrDuplicate", key, err)
+			}
+		}
+	}},
 	{"RecordDuplicateWithinSameTransaction", func(t *testing.T, h Harness, base time.Time) {
 		err := h.Transactor.Within(context.Background(), func(ctx context.Context) error {
 			if err := h.Store.Record(ctx, "consumer-a", "msg-1", base); err != nil {
@@ -197,4 +221,21 @@ var storeCases = []struct {
 			t.Fatalf("post-race Record = %v, want ErrDuplicate", err)
 		}
 	}},
+}
+
+// keyVariants returns keys that are pairwise different strings that a
+// database collation may still compare as equal: they differ only in letter
+// case, a trailing space, an accent, or Unicode normalization. A Store that
+// compares keys byte for byte keeps every one apart. Each is at most six
+// characters long, so it fits every key column. The inbox, idempotency, and
+// outbox suites keep the same list.
+func keyVariants() []string {
+	return []string{
+		"Key-\u00e9",  // é precomposed
+		"key-\u00e9",  // letter case, which case-insensitive collations fold
+		"KEY-\u00c9",  // letter case of the accented letter too
+		"Key-\u00e9 ", // trailing space, which PAD SPACE collations ignore
+		"Key-e\u0301", // é decomposed, which normalizing comparisons equate
+		"Key-e",       // no accent, which accent-insensitive collations equate
+	}
 }

@@ -75,6 +75,13 @@
 //     failure is returned directly and must NOT wrap ErrDuplicate.
 //  3. Purge deletes records with processed_at < before and returns the deleted
 //     row count.
+//  4. Record compares consumer and message ID byte for byte, as Go compares
+//     strings: keys that differ only in letter case, trailing spaces,
+//     accents, or Unicode normalization are different keys, and a Store that
+//     folds them drops a message as a duplicate of another. Use a binary or
+//     byte-order collation, such as utf8mb4_0900_bin in MySQL or "C" in
+//     PostgreSQL, and return an error for a key the column cannot hold
+//     exactly, such as one past its length limit, instead of cutting it.
 //
 // The adapter is done when inboxtest.TestStore passes against it on a real
 // database.

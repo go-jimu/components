@@ -225,6 +225,12 @@
 //  5. Times come from the Relay's clock in each request; keep them at
 //     millisecond precision or finer, and stamp UpdatedAt from the Store's
 //     own process clock.
+//  6. Record IDs, handler names, and lease owners compare byte for byte, as
+//     Go compares strings: values that differ only in letter case, trailing
+//     spaces, accents, or Unicode normalization are different. Use a binary
+//     or byte-order collation, such as utf8mb4_0900_bin in MySQL or "C" in
+//     PostgreSQL, and return an error for a value the column cannot hold
+//     exactly, such as one past its length limit, instead of cutting it.
 //
 // The adapter is done when outboxtest.TestStore passes against it on a real
 // database.

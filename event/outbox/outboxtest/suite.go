@@ -460,6 +460,40 @@ var storeCases = []struct {
 			t.Fatalf("Counts = %+v, want per handler and status with the oldest CreatedAt", s.counts())
 		}
 	}},
+	{"KeysCompareExactly", func(t *testing.T, s *suite) {
+		keys := keyVariants()
+		var byID []outbox.Record
+		for _, key := range keys {
+			s.insert(s.record(key))
+			r := s.record("a")
+			r.ID = key
+			s.insert(r)
+			byID = append(byID, r)
+		}
+		for _, key := range keys {
+			got := s.claimAt("Relay-1", []string{key}, s.base, 10)
+			if len(got) != 1 || got[0].Handler != key {
+				t.Fatalf("claim of handler %q = %v, want its one record: handlers compare byte for byte", key, ids(got))
+			}
+		}
+		got := s.claimAt("Relay-1", []string{"a"}, s.base, 10)
+		if !sameIDs(got, byID...) {
+			t.Fatalf("claim = %q, want IDs %q: IDs compare byte for byte", ids(got), ids(byID))
+		}
+
+		// Fencing compares the owner byte for byte too.
+		lease := outbox.LeaseOf(got[0])
+		for _, owner := range []string{"relay-1", "RELAY-1", "Relay-1 "} {
+			stale := lease
+			stale.Owner = owner
+			if err := s.h.Store.Complete(context.Background(), stale); !errors.Is(err, outbox.ErrLeaseLost) {
+				t.Fatalf("Complete under owner %q of a lease held by %q = %v, want ErrLeaseLost", owner, lease.Owner, err)
+			}
+		}
+		if err := s.h.Store.Complete(context.Background(), lease); err != nil {
+			t.Fatalf("Complete under the held lease = %v", err)
+		}
+	}},
 	{"Purge", func(t *testing.T, s *suite) {
 		done, skipped, pending, failed := s.record("a"), s.record("a"), s.record("a"), s.record("a")
 		failed.Events = append(failed.Events, failed.Events[0])
@@ -600,4 +634,21 @@ func sameIDs(got []outbox.Record, want ...outbox.Record) bool {
 	slices.Sort(g)
 	slices.Sort(w)
 	return slices.Equal(g, w)
+}
+
+// keyVariants returns keys that are pairwise different strings that a
+// database collation may still compare as equal: they differ only in letter
+// case, a trailing space, an accent, or Unicode normalization. A Store that
+// compares keys byte for byte keeps every one apart. Each is at most six
+// characters long, so it fits every key column. The inbox, idempotency, and
+// outbox suites keep the same list.
+func keyVariants() []string {
+	return []string{
+		"Key-\u00e9",  // é precomposed
+		"key-\u00e9",  // letter case, which case-insensitive collations fold
+		"KEY-\u00c9",  // letter case of the accented letter too
+		"Key-\u00e9 ", // trailing space, which PAD SPACE collations ignore
+		"Key-e\u0301", // é decomposed, which normalizing comparisons equate
+		"Key-e",       // no accent, which accent-insensitive collations equate
+	}
 }

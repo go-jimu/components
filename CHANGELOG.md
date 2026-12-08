@@ -1,5 +1,24 @@
 # Change log
 
+## v1.0.2
+
+- Changed (breaking): `transaction.Driver` gains `RolledBack(commitErr)`
+  (go-jimu/components#110). A Driver reports whether a failed Commit left
+  the transaction rolled back; `Within` then returns the Commit error, wrapped,
+  as it returns fn's error, instead of `ErrOutcomeUnknown`, so
+  `idempotency.ExecuteWithin` and `DoWithin` release the lease at once. A
+  Commit error matches `ErrConflict` only when `RolledBack` and `IsConflict`
+  both report true; `IsConflict` no longer implies the rollback. Drivers
+  implement the method, reporting false when unsure.
+  `transactiontest.ErrRolledBack` exercises the path.
+- Added: the conformance suites `inboxtest`, `idempotencytest`, and
+  `outboxtest` check that keys compare byte for byte
+  (go-jimu/components#111): inbox consumers and message IDs, idempotency
+  scopes, keys, and owners, and outbox record IDs, handlers, and lease owners
+  differing only in case, a trailing space, an accent, or Unicode
+  normalization stay apart. "Writing a store" in each package states the rule
+  and asks for an error, never a cut, for a key a column cannot hold.
+
 ## v1.0.1
 
 - Added: `transaction.Detach` (go-jimu/components#108) returns a ctx in no

@@ -18,6 +18,12 @@ import (
 // Within's fn, to exercise transaction.ErrConflict handling.
 var ErrConflict = errors.New("transactiontest: conflict")
 
+// ErrRolledBack is the rolled-back commit error of this Driver: RolledBack
+// reports true for any error matching it or ErrConflict. Pass it to
+// FailNextCommit, joined with the error the resource would report, to
+// exercise a Commit that failed without committing.
+var ErrRolledBack = errors.New("transactiontest: rolled back at commit")
+
 // State is how a Tx ended.
 type State int
 
@@ -77,6 +83,11 @@ func (*Driver) IsConflict(err error) bool {
 	return errors.Is(err, ErrConflict)
 }
 
+// RolledBack reports whether commitErr matches ErrRolledBack or ErrConflict.
+func (*Driver) RolledBack(commitErr error) bool {
+	return errors.Is(commitErr, ErrRolledBack) || errors.Is(commitErr, ErrConflict)
+}
+
 // FailNextBegin makes the next Begin return err.
 func (d *Driver) FailNextBegin(err error) {
 	d.mu.Lock()
@@ -85,7 +96,8 @@ func (d *Driver) FailNextBegin(err error) {
 }
 
 // FailNextCommit makes the next Commit return err. The Manager reports
-// ErrConflict as transaction.ErrConflict and any other error as
+// ErrConflict as transaction.ErrConflict, any other error matching
+// ErrRolledBack as itself, and any other error as
 // transaction.ErrOutcomeUnknown.
 func (d *Driver) FailNextCommit(err error) {
 	d.mu.Lock()
