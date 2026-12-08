@@ -50,6 +50,7 @@ var packageLayers = map[string]layer{
 	"event/inmem":                 layerL2,
 	"event/outbox":                layerL2,
 	"event/outbox/outboxtest":     layerL2,
+	"event/outbox/publish":        layerL2,
 	"idempotency":                 layerL2,
 	"idempotency/idempotencytest": layerL2,
 	"message":                     layerL2,
@@ -63,6 +64,7 @@ var packageLayers = map[string]layer{
 var allowedSameLayerImports = map[string][]string{
 	"transaction/transactiontest": {"transaction"},
 	"event/outbox/outboxtest":     {"event/outbox"},
+	"event/outbox/publish":        {"event/outbox", "message"},
 	"idempotency/idempotencytest": {"idempotency"},
 	"message/inbox":               {"message"},
 	"message/inbox/inboxtest":     {"message", "message/inbox"},

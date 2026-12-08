@@ -1,5 +1,16 @@
 # Change log
 
+## v1.0.4
+
+- Added: `event/outbox/publish` (go-jimu/components#114). `Bind` subscribes a
+  must-run handler that publishes `translate(e)` through a
+  `message.Publisher`, with the event's `Delivery` key as the message ID, so
+  every Relay retry publishes the same message and the consumer's Inbox
+  drops the repeats. `Outgoing` is a `message.Message` without its ID. A
+  handler run outside a Relay, a nil payload, or a zero `OccurredAt` fails
+  the record with `outbox.ErrPermanent`; a `Publish` error is retried. The
+  "Handlers" doc of `event/outbox` and "Publishing" of `message` point to it.
+
 ## v1.0.3
 
 - Fixed: `config/loader.Load` starts no source watcher. It used to start one
