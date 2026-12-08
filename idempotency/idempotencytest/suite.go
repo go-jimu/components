@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-jimu/components/idempotency"
+	"github.com/go-jimu/components/internal/conformance"
 	"github.com/go-jimu/components/transaction"
 )
 
@@ -492,6 +493,49 @@ var storeCases = []struct {
 		replayB, err := h.Store.Acquire(context.Background(), reqB)
 		if err != nil || replayB.Outcome != idempotency.AcquireCompleted || string(replayB.Record.Response) != "resp-b" {
 			t.Fatalf("replay B = (%+v, %v)", replayB, err)
+		}
+	}},
+	{"KeysCompareExactly", func(t *testing.T, h Harness, base time.Time) {
+		acquire := func(scope, key string) idempotency.AcquireResult {
+			t.Helper()
+			res, err := h.Store.Acquire(context.Background(), idempotency.AcquireRequest{
+				Scope: scope, Key: key, Fingerprint: "fp-1", Owner: "Pod-a",
+				Now: base, LeaseUntil: base.Add(30 * time.Second), ExpiresAt: base.Add(24 * time.Hour),
+			})
+			if err != nil {
+				t.Fatalf("Acquire(%q, %q) = %v", scope, key, err)
+			}
+			return res
+		}
+		keys := conformance.KeyVariants()
+		var leases []idempotency.Lease
+		for _, key := range keys {
+			if res := acquire("order.create", key); res.Outcome != idempotency.AcquireNew {
+				t.Fatalf("Acquire(order.create, %q) = %v, want AcquireNew: keys compare byte for byte", key, res.Outcome)
+			} else {
+				leases = append(leases, res.Lease)
+			}
+			if res := acquire(key, "key-1"); res.Outcome != idempotency.AcquireNew {
+				t.Fatalf("Acquire(%q, key-1) = %v, want AcquireNew: scopes compare byte for byte", key, res.Outcome)
+			}
+		}
+		for _, key := range keys {
+			if res := acquire("order.create", key); res.Outcome != idempotency.AcquireInProgress {
+				t.Fatalf("Acquire(order.create, %q) again = %v, want AcquireInProgress", key, res.Outcome)
+			}
+		}
+
+		// Fencing compares the owner byte for byte too.
+		lease := leases[0]
+		for _, owner := range []string{"pod-a", "POD-A", "Pod-a "} {
+			stale := lease
+			stale.Owner = owner
+			if err := h.Store.Complete(context.Background(), stale, []byte("x"), base.Add(24*time.Hour)); !errors.Is(err, idempotency.ErrLeaseLost) {
+				t.Fatalf("Complete under owner %q of a lease held by %q = %v, want ErrLeaseLost", owner, lease.Owner, err)
+			}
+		}
+		if err := h.Store.Complete(context.Background(), lease, []byte("x"), base.Add(24*time.Hour)); err != nil {
+			t.Fatalf("Complete under the held lease = %v", err)
 		}
 	}},
 	{"RepeatCompleteRejectedWithErrLeaseLost", func(t *testing.T, h Harness, base time.Time) {

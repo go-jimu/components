@@ -151,14 +151,16 @@ func TestWithinWrapsBeginError(t *testing.T) {
 }
 
 func TestWithinClassifiesCommitError(t *testing.T) {
+	deferred := errors.New("deferred constraint violated")
 	tests := []struct {
 		name      string
 		commitErr error
 		want      error
-		notWant   error
+		notWant   []error
 	}{
-		{"conflict", transactiontest.ErrConflict, transaction.ErrConflict, transaction.ErrOutcomeUnknown},
-		{"unknown", errors.New("connection reset"), transaction.ErrOutcomeUnknown, transaction.ErrConflict},
+		{"conflict", transactiontest.ErrConflict, transaction.ErrConflict, []error{transaction.ErrOutcomeUnknown}},
+		{"rolled back", errors.Join(transactiontest.ErrRolledBack, deferred), deferred, []error{transaction.ErrConflict, transaction.ErrOutcomeUnknown}},
+		{"unknown", errors.New("connection reset"), transaction.ErrOutcomeUnknown, []error{transaction.ErrConflict}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -168,14 +170,40 @@ func TestWithinClassifiesCommitError(t *testing.T) {
 			err := manager.Within(context.Background(), func(ctx context.Context) error {
 				return transaction.AfterCommit(ctx, func(context.Context) { afterCommit = true })
 			})
-			if !errors.Is(err, tt.want) || errors.Is(err, tt.notWant) || !errors.Is(err, tt.commitErr) {
-				t.Fatalf("Within() error = %v, want %v (not %v) joined with %v", err, tt.want, tt.notWant, tt.commitErr)
+			if !errors.Is(err, tt.want) || !errors.Is(err, tt.commitErr) {
+				t.Fatalf("Within() error = %v, want %v joined with %v", err, tt.want, tt.commitErr)
+			}
+			for _, notWant := range tt.notWant {
+				if errors.Is(err, notWant) {
+					t.Fatalf("Within() error = %v, want it not to match %v", err, notWant)
+				}
 			}
 			if afterCommit {
 				t.Fatal("AfterCommit hook ran after a failed commit")
 			}
 			assertState(t, driver, transactiontest.CommitFailed)
 		})
+	}
+}
+
+// unsureDriver is a transactiontest.Driver that never knows whether a failed
+// Commit rolled back.
+type unsureDriver struct{ transactiontest.Driver }
+
+func (*unsureDriver) RolledBack(error) bool { return false }
+
+// A conflict error from Commit is not enough: the transaction may still have
+// committed unless the Driver reports the rollback.
+func TestWithinReportsUnknownForCommitConflictNotRolledBack(t *testing.T) {
+	driver := &unsureDriver{}
+	manager, err := transaction.NewManager(driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver.FailNextCommit(transactiontest.ErrConflict)
+	err = manager.Within(context.Background(), func(context.Context) error { return nil })
+	if !errors.Is(err, transaction.ErrOutcomeUnknown) || errors.Is(err, transaction.ErrConflict) {
+		t.Fatalf("Within() error = %v, want ErrOutcomeUnknown and not ErrConflict", err)
 	}
 }
 
@@ -406,6 +434,7 @@ type panickingDriver struct {
 
 func (d *panickingDriver) Begin(context.Context) (transaction.Tx, error) { return d, nil }
 func (*panickingDriver) IsConflict(error) bool                           { return false }
+func (*panickingDriver) RolledBack(error) bool                           { return false }
 func (*panickingDriver) Commit() error                                   { panic("commit panic") }
 func (d *panickingDriver) Rollback() error {
 	d.rollbacks++

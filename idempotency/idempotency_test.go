@@ -141,6 +141,27 @@ func TestDoWithinReleasesOnKnownErrorAndPreservesOnErrOutcomeUnknown(t *testing.
 		}
 	})
 
+	t.Run("commit the driver reports rolled back releases lease", func(t *testing.T) {
+		deferred := errors.New("deferred constraint violated at commit")
+		driver := &transactiontest.Driver{}
+		driver.FailNextCommit(errors.Join(transactiontest.ErrRolledBack, deferred))
+		manager, _ := transaction.NewManager(driver)
+		store := &idempotencytest.Store{Manager: manager}
+		guard, _ := idempotency.New(store, idempotency.WithTransactor(manager))
+
+		_, _, err := idempotency.DoWithin(context.Background(), guard, idempotency.Request{Scope: "order.create", Key: "req-rolled-back", Fingerprint: "fp-1"},
+			func(context.Context) (createUserRes, error) {
+				return createUserRes{UserID: "u-1"}, nil
+			},
+		)
+		if !errors.Is(err, deferred) || errors.Is(err, transaction.ErrOutcomeUnknown) {
+			t.Fatalf("err = %v, want the commit error without ErrOutcomeUnknown", err)
+		}
+		if store.Count() != 0 {
+			t.Fatalf("store count after rolled-back commit = %d, want 0 (released)", store.Count())
+		}
+	})
+
 	t.Run("ErrOutcomeUnknown does NOT release lease", func(t *testing.T) {
 		commitErr := errors.New("connection reset after commit")
 		driver := &transactiontest.Driver{}

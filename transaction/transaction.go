@@ -18,10 +18,14 @@ type Transactor interface {
 type Driver interface {
 	// Begin starts a transaction bound to ctx.
 	Begin(ctx context.Context) (Tx, error)
-	// IsConflict reports whether err means the transaction lost a
-	// concurrency conflict, so running it again may succeed; see "Writing a
-	// driver".
+	// IsConflict reports whether err, from a statement, a BeforeCommit hook,
+	// or Commit, means the transaction lost a concurrency conflict, so running
+	// it again may succeed; see "Writing a driver".
 	IsConflict(err error) bool
+	// RolledBack reports whether commitErr, returned by Tx.Commit, means the
+	// resource rolled the transaction back, so it did not commit. Report
+	// false when unsure; see "Writing a driver".
+	RolledBack(commitErr error) bool
 }
 
 // Tx is one transaction started by a Driver. The Manager calls exactly one of
@@ -126,6 +130,8 @@ func (s *scope) runBeforeCommit(ctx context.Context) error {
 //   - the Begin error, wrapped, when the transaction cannot start;
 //   - the error of fn or of a BeforeCommit hook, after rolling back, joined
 //     with the Rollback error when Rollback fails;
+//   - the Commit error, wrapped, when the Driver reports that the resource
+//     rolled the transaction back;
 //   - an error matching ErrConflict or ErrOutcomeUnknown as "Conflict and
 //     unknown outcome" describes;
 //   - nil once the transaction has committed and the AfterCommit hooks have
@@ -180,11 +186,12 @@ func (m *Manager) Within(ctx context.Context, fn func(context.Context) error) er
 	commitErr := tx.Commit()
 	settled = true
 	if commitErr != nil {
+		rolledBack := m.driver.RolledBack(commitErr)
 		commitErr = fmt.Errorf("transaction: commit: %w", commitErr)
-		if classified := m.classify(commitErr); errors.Is(classified, ErrConflict) {
-			return classified
+		if !rolledBack {
+			return errors.Join(ErrOutcomeUnknown, commitErr)
 		}
-		return errors.Join(ErrOutcomeUnknown, commitErr)
+		return m.classify(commitErr)
 	}
 	for _, hook := range s.afterCommit {
 		hook(ctx)

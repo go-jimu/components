@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jimu/components/internal/conformance"
 	"github.com/go-jimu/components/message/inbox"
 	"github.com/go-jimu/components/transaction"
 )
@@ -70,6 +71,30 @@ var storeCases = []struct {
 		})
 		if err != nil {
 			t.Fatalf("other consumer Record = %v", err)
+		}
+	}},
+	{"RecordComparesKeysExactly", func(t *testing.T, h Harness, base time.Time) {
+		record := func(consumer, messageID string) error {
+			return h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+				return h.Store.Record(ctx, consumer, messageID, base)
+			})
+		}
+		keys := conformance.KeyVariants()
+		for _, key := range keys {
+			if err := record("consumer-a", key); err != nil {
+				t.Fatalf("Record(consumer-a, %q) = %v, want nil: message IDs compare byte for byte", key, err)
+			}
+			if err := record(key, "msg-1"); err != nil {
+				t.Fatalf("Record(%q, msg-1) = %v, want nil: consumers compare byte for byte", key, err)
+			}
+		}
+		for _, key := range keys {
+			if err := record("consumer-a", key); !errors.Is(err, inbox.ErrDuplicate) {
+				t.Fatalf("Record(consumer-a, %q) again = %v, want ErrDuplicate", key, err)
+			}
+			if err := record(key, "msg-1"); !errors.Is(err, inbox.ErrDuplicate) {
+				t.Fatalf("Record(%q, msg-1) again = %v, want ErrDuplicate", key, err)
+			}
 		}
 	}},
 	{"RecordDuplicateWithinSameTransaction", func(t *testing.T, h Harness, base time.Time) {

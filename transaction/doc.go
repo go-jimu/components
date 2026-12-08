@@ -72,15 +72,20 @@
 //
 // # Conflict and unknown outcome
 //
-// Within returns an error matching one of two sentinels when the transaction
-// did not commit cleanly:
+// Within's error tells the caller whether the transaction committed:
 //
 //   - ErrConflict: the Driver classified an error from a statement in fn, a
 //     BeforeCommit hook, or Commit as a concurrency conflict, such as a
 //     deadlock or a lock wait timeout. The transaction was rolled back; call
 //     Within again with the same fn.
-//   - ErrOutcomeUnknown: Commit failed with any other error, such as a dropped
+//   - ErrOutcomeUnknown: Commit failed, and the Driver cannot tell that the
+//     resource rolled the transaction back, such as after a dropped
 //     connection. The transaction may or may not have committed.
+//   - Any other error: the transaction did not commit. It is the error of fn
+//     or of a BeforeCommit hook, or a Commit error the Driver reports as
+//     rolled back, such as a deferred constraint that fails at commit on
+//     PostgreSQL. Handle it as fn's own error: running the same fn again
+//     fails the same way.
 //
 // The caller recovers from ErrOutcomeUnknown in one of two ways:
 //
@@ -139,17 +144,26 @@
 //
 // # Writing a driver
 //
-// A technology adapter implements Driver for one technology:
+// A technology adapter implements Driver for one technology. Its two
+// classifiers answer independent questions, which the Manager combines as
+// "Conflict and unknown outcome" describes:
 //
 //  1. Begin starts a transaction bound to ctx and returns it as a Tx, which
 //     Tx.Commit or Tx.Rollback ends; see Tx.
-//  2. IsConflict reports true for errors such as MySQL errors 1205 (lock
-//     wait timeout) and 1213 (deadlock), and their counterparts on other
-//     resources. The Manager rolls back after any error from fn or a
-//     BeforeCommit hook, so the resource need not have rolled back itself;
-//     MySQL rolls back only the statement on 1205. For a Commit error, report
-//     true only when the resource has rolled the transaction back, since the
-//     Manager cannot roll back after Commit.
-//  3. The adapter provides the resolving function described in
+//  2. IsConflict answers whether running the transaction again may succeed.
+//     It reports true for errors such as MySQL errors 1205 (lock wait
+//     timeout) and 1213 (deadlock), PostgreSQL SQLSTATE 40001 and 40P01, and
+//     their counterparts on other resources, whether a statement, a hook, or
+//     Commit returned them. The Manager rolls back after any error from fn or
+//     a BeforeCommit hook, so the resource need not have rolled back itself;
+//     MySQL rolls back only the statement on 1205.
+//  3. RolledBack answers whether a failed Commit left the transaction
+//     uncommitted. It reports true only when the resource itself reported a
+//     rollback in answer to the commit, such as an error response to COMMIT
+//     on PostgreSQL, and false for anything else, such as a network error or
+//     a timeout, since the commit may then have taken effect. The Manager
+//     returns ErrOutcomeUnknown for a Commit error RolledBack reports false
+//     for, conflict or not, and classifies the rest with IsConflict.
+//  4. The adapter provides the resolving function described in
 //     "Repositories".
 package transaction

@@ -81,9 +81,11 @@
 //
 //   - Released, so the caller can retry at once: nothing took effect. In
 //     ExecuteWithin and DoWithin, fn fails, panics, or its ctx ends before
-//     commit begins, or DoWithin's response fails to encode; the transaction
-//     rolls back. In Execute and Do, fn returns any other error while its ctx
-//     is live.
+//     commit begins, or DoWithin's response fails to encode, and the
+//     transaction rolls back; or Commit fails with an error the Driver reports
+//     as rolled back (see "Conflict and unknown outcome" in package
+//     transaction). In Execute and Do, fn returns any other error while its
+//     ctx is live.
 //   - Held until it expires: the write may have taken effect, and the error
 //     matches ErrOutcomeUnknown. fn's error matches ErrOutcomeUnknown, the
 //     commit outcome is unknown, Execute's fn returns after its ctx ended,
@@ -135,6 +137,13 @@
 //  4. Purge commits on its own like Acquire, and deletes records
 //     whose ExpiresAt < before while preserving active unexpired leases
 //     (StatusInProgress with LeaseUntil >= before).
+//  5. Scope, Key, and Owner compare byte for byte, as Go compares strings:
+//     values that differ only in letter case, trailing spaces, accents, or
+//     Unicode normalization are different, and a Store that folds them
+//     replays or blocks one request under another's key. Use a binary or
+//     byte-order collation, such as utf8mb4_0900_bin in MySQL or "C" in
+//     PostgreSQL, and return an error for a value the column cannot hold
+//     exactly, such as one past its length limit, instead of cutting it.
 //
 // The adapter is done when idempotencytest.TestStore passes against it on a
 // real database.

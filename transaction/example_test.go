@@ -121,6 +121,8 @@ func ExampleManager_Within_outcomeUnknown() {
 		fmt.Println("rolled back: run Within again")
 	case errors.Is(err, transaction.ErrOutcomeUnknown):
 		fmt.Println("outcome unknown: read back evidence or report unavailable")
+	case err != nil:
+		fmt.Println("did not commit: handle it as fn's own error")
 	}
 	// Output:
 	// outcome unknown: read back evidence or report unavailable
