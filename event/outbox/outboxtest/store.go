@@ -49,6 +49,16 @@ type stored struct {
 
 var _ outbox.Store = (*Store)(nil)
 
+// CheckTransaction implements outbox.Store: it returns the errors Insert
+// returns, and writes nothing.
+func (s *Store) CheckTransaction(ctx context.Context) error {
+	if err := s.foreign(ctx); err != nil {
+		return err
+	}
+	_, err := transaction.Value(ctx, liveKey{}, func() bool { return true })
+	return err
+}
+
 // Insert keeps records once the transaction ctx is in commits. It returns
 // transaction.ErrNoTransaction or transaction.ErrTransactionDone, and
 // transaction.ErrForeignTransaction in another Manager's transaction when

@@ -16,9 +16,14 @@
 //
 // # Runtime composition
 //
-// One Outbox serves one database: its Store keeps records in that database,
-// and use cases run in Within of that database's transaction.Manager. Outbox
-// implements event.Dispatcher and lifecycle.Runner:
+// An Outbox keeps its records in one table, through its Store, and use cases
+// dispatch to it in Within of the transaction.Manager of that table's
+// database; a dispatch in another database's transaction fails, see
+// "Dispatch". Give each Outbox its own table, also for several Outboxes on one
+// database, such as with a technology adapter's table option: the Relay takes
+// the handler names it finds in its table for its own, and at start logs
+// another Outbox's records as "outbox records of an unsubscribed handler", see
+// "Relay". Outbox implements event.Dispatcher and lifecycle.Runner:
 //
 //	registry := outbox.NewRegistry()
 //	ob, err := outbox.New(store, registry,     // store from a technology adapter
@@ -37,7 +42,9 @@
 //
 // Dispatch inside the transaction, after the aggregate is saved, and return
 // the error: it means the events cannot be recorded, so the transaction rolls
-// back.
+// back. It rolls back also when the error is dropped: a failed dispatch
+// registers a BeforeCommit hook that returns the same error, so the
+// transaction never commits without its events.
 //
 //	return manager.Within(ctx, func(ctx context.Context) error {
 //		if err := repo.Save(ctx, order); err != nil {
@@ -63,6 +70,12 @@
 // DispatchAll accepts all of its events or none. It returns:
 //   - transaction.ErrNoTransaction outside Within, and
 //     transaction.ErrTransactionDone on a ctx kept past its transaction;
+//   - transaction.ErrForeignTransaction in a transaction of a database other
+//     than the Store's, for events a must-run handler listens to. The first
+//     such dispatch of a transaction asks Store.CheckTransaction, so the
+//     error comes from the dispatch rather than from the Insert at commit.
+//     Events only WithBestEffort receives need no Store, and dispatch in any
+//     transaction;
 //   - ErrInvalidEvent wrapped for a nil event, or one a must-run handler
 //     listens to whose Validate fails, see "Events";
 //   - ErrUnregisteredKind wrapped for an event a must-run handler listens to
@@ -212,7 +225,10 @@
 // rules bind them:
 //
 //  1. Insert writes through the adapter's transaction-bound session, so
-//     records commit and roll back with the business data.
+//     records commit and roll back with the business data. CheckTransaction
+//     makes the same check that session makes and writes nothing, such as
+//     resolving the session and dropping it: for any ctx, it returns nil
+//     exactly when Insert would not fail for the transaction.
 //  2. Claim is atomic across processes, as with SELECT ... FOR UPDATE SKIP
 //     LOCKED and an update in one transaction.
 //  3. Fencing: Advance, Complete, Retry, and Fail apply only while the record

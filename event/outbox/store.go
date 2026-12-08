@@ -101,12 +101,18 @@ type Count struct {
 	Oldest time.Time
 }
 
-// Store keeps the records of one database next to its business data.
-// Technology adapters implement it by the rules in "Writing a store". Every
-// method is safe for concurrent use.
+// Store keeps the records of one Outbox in one table, next to the business
+// data of its database. Technology adapters implement it by the rules in
+// "Writing a store". Every method is safe for concurrent use.
 type Store interface {
-	// Insert writes records inside the transaction ctx is in, and returns
-	// transaction.ErrNoTransaction when ctx is in none.
+	// CheckTransaction returns nil when Insert can write in the transaction
+	// ctx is in, and otherwise the error Insert would return. It writes
+	// nothing.
+	CheckTransaction(ctx context.Context) error
+	// Insert writes records inside the transaction ctx is in. It returns
+	// transaction.ErrNoTransaction when ctx is in none,
+	// transaction.ErrForeignTransaction when it is in another database's,
+	// and transaction.ErrTransactionDone when it has ended.
 	Insert(ctx context.Context, records []Record) error
 	// Claim atomically leases and returns up to Limit pending records whose
 	// handler is in Handlers, whose NextAttemptAt is not after Now, and whose
