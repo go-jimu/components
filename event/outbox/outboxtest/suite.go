@@ -54,6 +54,34 @@ var storeCases = []struct {
 			t.Fatalf("Insert outside a transaction = %v, want ErrNoTransaction", err)
 		}
 	}},
+	{"CheckTransaction", func(t *testing.T, s *suite) {
+		if err := s.h.Store.CheckTransaction(context.Background()); !errors.Is(err, transaction.ErrNoTransaction) {
+			t.Fatalf("CheckTransaction outside a transaction = %v, want ErrNoTransaction", err)
+		}
+		var kept context.Context
+		err := s.h.Transactor.Within(context.Background(), func(ctx context.Context) error {
+			kept = ctx
+			return s.h.Store.CheckTransaction(ctx)
+		})
+		if err != nil {
+			t.Fatalf("CheckTransaction in the Store's database's transaction = %v, want nil", err)
+		}
+		if err := s.h.Store.CheckTransaction(kept); !errors.Is(err, transaction.ErrTransactionDone) {
+			t.Fatalf("CheckTransaction on a ctx kept past its transaction = %v, want ErrTransactionDone", err)
+		}
+		if s.h.Foreign == nil {
+			t.Fatal("Harness.Foreign is required")
+		}
+		err = s.h.Foreign.Within(context.Background(), func(ctx context.Context) error {
+			return s.h.Store.CheckTransaction(ctx)
+		})
+		if !errors.Is(err, transaction.ErrForeignTransaction) {
+			t.Fatalf("CheckTransaction in another database's transaction = %v, want ErrForeignTransaction", err)
+		}
+		if got := s.claim(10); len(got) != 0 {
+			t.Fatalf("CheckTransaction wrote %d records", len(got))
+		}
+	}},
 	{"InsertRolledBack", func(t *testing.T, s *suite) {
 		rollback := errors.New("rollback")
 		err := s.h.Transactor.Within(context.Background(), func(ctx context.Context) error {

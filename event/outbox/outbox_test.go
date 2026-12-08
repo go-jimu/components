@@ -368,6 +368,143 @@ func TestDispatchInvalidEvent(t *testing.T) {
 	}
 }
 
+// foreignManager returns the Manager of another database than f's Store's.
+func (f *fixture) foreignManager() (*transaction.Manager, *transactiontest.Driver) {
+	f.t.Helper()
+	driver := &transactiontest.Driver{}
+	manager, err := transaction.NewManager(driver)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return manager, driver
+}
+
+// countingCheckStore counts CheckTransaction calls.
+type countingCheckStore struct {
+	*outboxtest.Store
+	checks atomic.Int32
+}
+
+func (s *countingCheckStore) CheckTransaction(ctx context.Context) error {
+	s.checks.Add(1)
+	return s.Store.CheckTransaction(ctx)
+}
+
+// Intent: a dispatch in another database's transaction fails at the dispatch,
+// before the transaction reaches commit.
+func TestDispatchInForeignTransaction(t *testing.T) {
+	f := newFixture(t)
+	f.subscribe(newHandler("projector", OrderPaid{}.Kind()))
+	foreign, driver := f.foreignManager()
+	var dispatchErr error
+	err := foreign.Within(context.Background(), func(ctx context.Context) error {
+		dispatchErr = f.outbox.Dispatch(ctx, OrderPaid{OrderID: "o-1"})
+		return dispatchErr
+	})
+	if !errors.Is(dispatchErr, transaction.ErrForeignTransaction) || !errors.Is(err, transaction.ErrForeignTransaction) {
+		t.Fatalf("Dispatch = %v, Within = %v, want ErrForeignTransaction from both", dispatchErr, err)
+	}
+	if last := driver.Last(); last.State() != transactiontest.RolledBack {
+		t.Fatalf("transaction %s, want rolled back", last.State())
+	}
+	if records := f.store.Records(); len(records) != 0 {
+		t.Fatalf("stored %d records", len(records))
+	}
+}
+
+// Intent: events no must-run handler listens to need no Store, so they
+// dispatch in any database's transaction.
+func TestDispatchBestEffortInForeignTransaction(t *testing.T) {
+	best := &recordingDispatcher{}
+	f := newFixture(t, outbox.WithBestEffort(best))
+	f.subscribe(newHandler("projector", OrderPaid{}.Kind()))
+	foreign, _ := f.foreignManager()
+	err := foreign.Within(context.Background(), func(ctx context.Context) error {
+		return f.outbox.Dispatch(ctx, Unregistered{})
+	})
+	if err != nil {
+		t.Fatalf("Within = %v", err)
+	}
+	if got := best.all(); !slices.Equal(got, []event.Event{Unregistered{}}) {
+		t.Fatalf("best-effort dispatcher got %v, want the committed event", got)
+	}
+}
+
+// Intent: the Store is asked once per transaction, on its first dispatch of a
+// must-run event.
+func TestDispatchChecksTransactionOnce(t *testing.T) {
+	f := newFixture(t)
+	store := &countingCheckStore{Store: f.store}
+	ob, err := outbox.New(store, outbox.NewRegistry(), fixtureOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.Bind(ob, "projector", func(context.Context, OrderPaid) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	err = f.manager.Within(context.Background(), func(ctx context.Context) error {
+		if err := ob.Dispatch(ctx, Unregistered{}); err != nil {
+			return err
+		}
+		if store.checks.Load() != 0 {
+			t.Errorf("CheckTransaction ran for an event no must-run handler listens to")
+		}
+		for i := range 3 {
+			if err := ob.Dispatch(ctx, OrderPaid{OrderID: fmt.Sprint(i)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Within = %v", err)
+	}
+	if n := store.checks.Load(); n != 1 {
+		t.Fatalf("CheckTransaction ran %d times, want once per transaction", n)
+	}
+}
+
+// Intent: a transaction never commits without its events, even when the
+// caller drops the dispatch error.
+func TestDroppedDispatchErrorRollsBack(t *testing.T) {
+	tests := map[string]struct {
+		foreign bool
+		events  []event.Event
+		want    error
+	}{
+		"another database": {foreign: true, events: []event.Event{OrderPaid{OrderID: "o-1"}}, want: transaction.ErrForeignTransaction},
+		"nil event":        {events: []event.Event{OrderPaid{OrderID: "o-1"}, nil}, want: outbox.ErrInvalidEvent},
+		"unregistered":     {events: []event.Event{&OrderPaid{OrderID: "o-1"}}, want: outbox.ErrUnregisteredKind},
+		"fails Validate":   {events: []event.Event{OrderRefunded{OrderID: "o-1"}}, want: outbox.ErrInvalidEvent},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.subscribe(newHandler("projector", OrderPaid{}.Kind(), OrderRefunded{}.Kind()))
+			manager, driver := f.manager, f.driver
+			if tt.foreign {
+				manager, driver = f.foreignManager()
+			}
+			err := manager.Within(context.Background(), func(ctx context.Context) error {
+				// Without the rollback, the record of this valid dispatch
+				// would commit without the events of the failed one.
+				_ = f.outbox.Dispatch(ctx, OrderPaid{OrderID: "o-0"})
+				_ = f.outbox.DispatchAll(ctx, tt.events)
+				return nil
+			})
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Within = %v, want %v", err, tt.want)
+			}
+			if last := driver.Last(); last.State() != transactiontest.RolledBack {
+				t.Fatalf("transaction %s, want rolled back", last.State())
+			}
+			if records := f.store.Records(); len(records) != 0 {
+				t.Fatalf("stored %d records of a rolled back transaction", len(records))
+			}
+		})
+	}
+}
+
 func TestSubscribeDuringCommits(t *testing.T) {
 	f := newFixture(t)
 	f.subscribe(newHandler("projector", OrderPaid{}.Kind()))

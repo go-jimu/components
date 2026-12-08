@@ -104,15 +104,29 @@ func (o *Outbox) Dispatch(ctx context.Context, e event.Event) error {
 	return o.DispatchAll(ctx, []event.Event{e})
 }
 
-// DispatchAll adds events to the transaction ctx is in, all or none; see
-// "Dispatch" for when to call it and the errors it returns.
+// DispatchAll adds events to the transaction ctx is in, all or none. A
+// failure also fails that transaction's commit. See "Dispatch" for when to
+// call it and the errors it returns.
 func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
+	err := o.dispatch(ctx, events)
+	if err != nil {
+		// Roll the transaction back even when the caller drops err, so that
+		// it never commits without its events. Outside a live transaction
+		// there is nothing to roll back, and BeforeCommit fails.
+		_ = transaction.BeforeCommit(ctx, func(context.Context) error { return err })
+	}
+	return err
+}
+
+func (o *Outbox) dispatch(ctx context.Context, events []event.Event) error {
 	subscribed := o.subscribed()
+	mustRun := false
 	for _, e := range events {
 		if e == nil {
 			return fmt.Errorf("%w: nil event", ErrInvalidEvent)
 		}
 		if listenedBy(subscribed, e.Kind()) {
+			mustRun = true
 			if err := o.registry.check(e); err != nil {
 				return err
 			}
@@ -129,6 +143,14 @@ func (o *Outbox) DispatchAll(ctx context.Context, events []event.Event) error {
 	defer b.mu.Unlock()
 	if b.flushed {
 		return ErrDispatchAfterFlush
+	}
+	if mustRun && !b.checked {
+		// Insert runs at commit; check now that it can write in this
+		// transaction, so a wrong database fails here and not in Within.
+		if err := o.store.CheckTransaction(ctx); err != nil {
+			return err
+		}
+		b.checked = true
 	}
 	if !b.hooked {
 		if err := transaction.BeforeCommit(ctx, o.flush); err != nil {
@@ -163,6 +185,7 @@ type batchKey struct{ outbox *Outbox }
 type batch struct {
 	mu      sync.Mutex
 	hooked  bool
+	checked bool // Store.CheckTransaction passed for this transaction
 	flushed bool
 	trace   map[string]string
 	events  []event.Event

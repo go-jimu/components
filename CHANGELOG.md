@@ -1,5 +1,25 @@
 # Change log
 
+## v1.0.5
+
+- Changed (breaking for `outbox.Store` adapters): `event/outbox.Store` gains
+  `CheckTransaction(ctx)`, which returns nil when `Insert` can write in the
+  transaction ctx is in, and otherwise the error `Insert` would return
+  (go-jimu/components#116). `DispatchAll` calls it once per transaction, on
+  the first dispatch of an event a must-run handler listens to, so a dispatch
+  in another database's transaction returns
+  `transaction.ErrForeignTransaction` at the dispatch instead of failing
+  `Within` at commit. `outboxtest.Store` implements it, and
+  `outboxtest.TestStore` checks it in and out of transactions.
+- Fixed: a failed `DispatchAll` rolls back the transaction ctx is in even
+  when the caller drops the error: it registers a `BeforeCommit` hook that
+  returns the same error. A dropped `ErrInvalidEvent` or
+  `ErrUnregisteredKind` used to let the transaction commit without that
+  dispatch's events, which broke "an event is recorded exactly when the
+  business change commits".
+- Docs: `event/outbox` "Runtime composition" says one Outbox per table, not
+  per database; several Outboxes on one database need their own tables.
+
 ## v1.0.4
 
 - Added: `event/outbox/publish` (go-jimu/components#114). `Bind` subscribes a

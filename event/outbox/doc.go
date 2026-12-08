@@ -16,9 +16,12 @@
 //
 // # Runtime composition
 //
-// One Outbox serves one database: its Store keeps records in that database,
-// and use cases run in Within of that database's transaction.Manager. Outbox
-// implements event.Dispatcher and lifecycle.Runner:
+// An Outbox keeps its records in one table of one database, through its
+// Store, and use cases dispatch to it in Within of that database's
+// transaction.Manager. Give each Outbox its own table, also next to another
+// Outbox on the same database, such as with a technology adapter's table
+// option: a Relay reports every handler in its table it has not subscribed,
+// see "Relay". Outbox implements event.Dispatcher and lifecycle.Runner:
 //
 //	registry := outbox.NewRegistry()
 //	ob, err := outbox.New(store, registry,     // store from a technology adapter
@@ -63,11 +66,19 @@
 // DispatchAll accepts all of its events or none. It returns:
 //   - transaction.ErrNoTransaction outside Within, and
 //     transaction.ErrTransactionDone on a ctx kept past its transaction;
+//   - transaction.ErrForeignTransaction in another database's transaction,
+//     when a must-run handler listens to one of the events; events only
+//     WithBestEffort receives dispatch in any transaction;
 //   - ErrInvalidEvent wrapped for a nil event, or one a must-run handler
 //     listens to whose Validate fails, see "Events";
 //   - ErrUnregisteredKind wrapped for an event a must-run handler listens to
 //     whose type is not registered, see "Events";
 //   - ErrDispatchAfterFlush, as above.
+//
+// A failed DispatchAll in a live transaction also fails that transaction's
+// commit with the same error, through a BeforeCommit hook: the business change
+// commits together with its events or not at all, even when fn drops the
+// error.
 //
 // DispatchAll keeps working after Shutdown: the events are recorded unleased,
 // for the Relay of another instance or of the next run.
@@ -212,7 +223,10 @@
 // rules bind them:
 //
 //  1. Insert writes through the adapter's transaction-bound session, so
-//     records commit and roll back with the business data.
+//     records commit and roll back with the business data. CheckTransaction
+//     resolves that session and drops it: it returns the session's error,
+//     the one Insert would return, and writes nothing. DispatchAll calls it
+//     on the first must-run dispatch of each transaction.
 //  2. Claim is atomic across processes, as with SELECT ... FOR UPDATE SKIP
 //     LOCKED and an update in one transaction.
 //  3. Fencing: Advance, Complete, Retry, and Fail apply only while the record
