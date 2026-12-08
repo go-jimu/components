@@ -338,3 +338,76 @@ func TestGroupIgnoresExitsItCaused(t *testing.T) {
 		}
 	})
 }
+
+// Intent: a nested Group reports both its startup failure and an entry's
+// exit to the outer Group, whichever way it is added.
+func TestNestedGroupReportsStartupFailureAndExit(t *testing.T) {
+	t.Run("startup failure through AddRunner", func(t *testing.T) {
+		boom := errors.New("setup failed")
+		inner := lifecycle.NewGroup()
+		_ = inner.AddRunner("consumer", &readyRunner{setup: func(context.Context) error { return boom }})
+		server := &exitingService{}
+		outer := lifecycle.NewGroup()
+		_ = outer.Add("server", server)
+		_ = outer.AddRunner("inner", inner)
+		if err := outer.Start(context.Background()); !errors.Is(err, boom) {
+			t.Fatalf("outer Start = %v, want %v", err, boom)
+		}
+		if server.shutdown.Load() != 1 {
+			t.Fatal("outer did not roll back its started entries")
+		}
+	})
+	for _, add := range []string{"Add", "AddRunner"} {
+		t.Run("exit through "+add, func(t *testing.T) {
+			svc := &exitingService{}
+			inner := lifecycle.NewGroup()
+			_ = inner.Add("server", svc)
+			outer := lifecycle.NewGroup()
+			if add == "Add" {
+				_ = outer.Add("inner", inner)
+			} else {
+				_ = outer.AddRunner("inner", inner)
+			}
+			result := make(chan error, 1)
+			go func() { result <- outer.Run(context.Background()) }()
+			select {
+			case <-inner.Ready():
+			case <-time.After(time.Second):
+				t.Fatal("inner Group never ready")
+			}
+			boom := errors.New("listener closed")
+			svc.exit(boom)
+			select {
+			case err := <-result:
+				if !errors.Is(err, boom) {
+					t.Fatalf("outer Run = %v, want %v", err, boom)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("outer Group did not fail after the inner entry exited")
+			}
+		})
+	}
+}
+
+func TestGroupExitedIsNilBeforeStartAndClosesWhenDone(t *testing.T) {
+	g := lifecycle.NewGroup()
+	_ = g.Add("server", &exitingService{})
+	if g.Exited() != nil {
+		t.Fatal("Exited before Start is not nil")
+	}
+	if err := g.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	exited := g.Exited()
+	if err := g.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	default:
+		t.Fatal("Exited not closed after Shutdown")
+	}
+	if g.ExitErr() != nil {
+		t.Fatalf("ExitErr after a clean Shutdown = %v", g.ExitErr())
+	}
+}

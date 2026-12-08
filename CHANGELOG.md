@@ -21,7 +21,8 @@
   reports when Run serves. `Group` fails on an Exiter's exit before
   Shutdown; `Adapt`'s Start waits for a Readier and fails when Run returns
   first; `Gate.Ready` and `Gate.MarkReady` provide the signal. `Adapt`'s
-  Service implements `Exiter`.
+  Service implements `Exiter`, and `Group` implements both, so a nested
+  Group escalates whether added with `Add` or `AddRunner`.
 - Changed: ending a Gate-based Runner's Run ctx drains like Shutdown instead
   of canceling in-flight work, matching `Group.Run`; `workCtx` keeps Run's
   values but not its cancellation, and only Shutdown's ctx forces a stop.

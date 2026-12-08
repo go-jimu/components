@@ -64,7 +64,9 @@
 // Exiter and exits before Shutdown. Group.Run is the process entry: it
 // returns after such a failure or when its ctx ends, such as one from
 // signal.NotifyContext, shutting down within WithShutdownTimeout. A Group
-// starts once: after a failed Start it is done.
+// starts once: after a failed Start it is done. A Group is itself an Exiter
+// and a Readier, so a Group nested in another with Add or AddRunner fails the
+// outer one's Start or reports its fatal errors to it.
 //
 // Adapt wraps a Runner as a Service that implements Exiter, for uber/fx hooks
 // or another supervisor: its Start waits for a Readier, and WithOnFatal is

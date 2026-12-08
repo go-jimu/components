@@ -295,8 +295,9 @@ const (
 // Group starts Services and Runners in registration order and shuts them down
 // in reverse order (LIFO), rolling back partial startups and escalating an
 // entry that stops serving on its own. Group implements both Service and
-// Runner; nest a Group in another with AddRunner, so its fatal errors reach
-// the outer one. See "Supervision".
+// Runner, and also Exiter and Readier, so a Group nested in another with Add
+// or AddRunner reports its startup failure and its fatal errors to the outer
+// one. See "Supervision".
 type Group struct {
 	cfg           groupConfig
 	mu            sync.Mutex
@@ -311,8 +312,13 @@ type Group struct {
 	stopOnce      sync.Once
 	// quit closes before any started entry is shut down, by Shutdown or by a
 	// rollback, so watchers ignore the exits that follow.
-	quit         chan struct{}
-	quitOnce     sync.Once
+	quit     chan struct{}
+	quitOnce sync.Once
+	// ready closes when Start succeeds; exited closes on the first fatal
+	// error or once the Group is done. See Ready and Exited.
+	ready        chan struct{}
+	exited       chan struct{}
+	exitOnce     sync.Once
 	shutdownDone chan struct{}
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -324,6 +330,8 @@ type Group struct {
 var (
 	_ Service = (*Group)(nil)
 	_ Runner  = (*Group)(nil)
+	_ Exiter  = (*Group)(nil)
+	_ Readier = (*Group)(nil)
 )
 
 // NewGroup creates an empty lifecycle Group.
@@ -338,6 +346,8 @@ func NewGroup(opts ...GroupOption) *Group {
 		cfg:          cfg,
 		stopCh:       make(chan struct{}),
 		quit:         make(chan struct{}),
+		ready:        make(chan struct{}),
+		exited:       make(chan struct{}),
 		shutdownDone: make(chan struct{}),
 		fatalCh:      make(chan error, 1),
 	}
@@ -411,6 +421,7 @@ func (g *Group) watch(entry namedService, exiter Exiter, exited <-chan struct{})
 		g.fatalErr = wrapped
 		g.mu.Unlock()
 		g.fatalCh <- wrapped
+		g.exit()
 	})
 	if entry.onFatal != nil {
 		entry.onFatal(entry.name, err)
@@ -418,6 +429,39 @@ func (g *Group) watch(entry namedService, exiter Exiter, exited <-chan struct{})
 	if g.cfg.onFatal != nil {
 		g.cfg.onFatal(entry.name, err)
 	}
+}
+
+// finish marks the Group done after a Shutdown or a failed Start.
+func (g *Group) finish() {
+	g.shutdownOnce.Do(func() { close(g.shutdownDone) })
+	g.exit()
+}
+
+func (g *Group) exit() {
+	g.exitOnce.Do(func() { close(g.exited) })
+}
+
+// Ready returns a channel closed once Start has started every entry, so
+// Adapt and an outer Group's AddRunner learn when Group.Run serves.
+func (g *Group) Ready() <-chan struct{} {
+	return g.ready
+}
+
+// Exited returns a channel closed once an entry fails, when the Group no
+// longer serves as a whole, or once the Group is done; nil before Start. An
+// outer Group that added this one with Add fails then.
+func (g *Group) Exited() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.state == groupIdle {
+		return nil
+	}
+	return g.exited
+}
+
+// ExitErr returns the first fatal error of an entry, or nil.
+func (g *Group) ExitErr() error {
+	return g.getFatalErr()
 }
 
 func (g *Group) closeQuit() {
@@ -495,7 +539,7 @@ func (g *Group) Start(ctx context.Context) error {
 				g.state = groupStopped
 				g.startDone = nil
 				g.startedTaken = true
-				g.shutdownOnce.Do(func() { close(g.shutdownDone) })
+				g.finish()
 			}
 			g.mu.Unlock()
 			return errors.Join(fmt.Errorf("lifecycle: start %s: %w", entry.name, err), rbErr)
@@ -533,6 +577,7 @@ func (g *Group) Start(ctx context.Context) error {
 	g.state = groupRunning
 	g.startDone = nil
 	g.mu.Unlock()
+	close(g.ready)
 	return nil
 }
 
@@ -557,7 +602,7 @@ func (g *Group) Shutdown(ctx context.Context) error {
 	case groupIdle:
 		g.state = groupStopped
 		g.startedTaken = true
-		g.shutdownOnce.Do(func() { close(g.shutdownDone) })
+		g.finish()
 		g.mu.Unlock()
 		return nil
 	case groupStopping, groupStopped:
@@ -605,7 +650,7 @@ func (g *Group) Shutdown(ctx context.Context) error {
 	g.mu.Lock()
 	g.shutdownErr = err
 	g.state = groupStopped
-	g.shutdownOnce.Do(func() { close(g.shutdownDone) })
+	g.finish()
 	g.mu.Unlock()
 	return err
 }

@@ -274,6 +274,7 @@ func WithRunContext(fn func() context.Context) AdaptOption
 // reverse order (LIFO), and fails when a Runner or an Exiter Service stops
 // serving on its own. Group.Run(signalCtx) is the process entry: ending its
 // ctx shuts down within WithShutdownTimeout. A failed Start is terminal.
+// Group is also an Exiter and a Readier, so nested Groups escalate.
 func NewGroup(opts ...GroupOption) *Group
 func WithShutdownTimeout(d time.Duration) GroupOption
 func WithGroupOnFatal(fn func(name string, err error)) GroupOption
