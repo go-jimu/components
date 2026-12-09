@@ -45,7 +45,7 @@ func (h functionHandler) Handle(ctx context.Context, t Task) error {
 	return h.fn(ctx, t)
 }
 
-// Router registers handlers by task kind and dispatches tasks to them.
+// Router registers task handlers by task kind and dispatches tasks to them.
 // Adapters use it to implement Registrar; its methods are safe for concurrent
 // use.
 type Router struct {
@@ -62,7 +62,7 @@ func NewRouter() *Router {
 
 // Register registers handler for its task kind. It returns ErrNilHandler,
 // ErrEmptyKind, or ErrDuplicateHandler when handler is nil, has an empty kind,
-// or its kind already has a handler.
+// or its kind already has a task handler.
 func (r *Router) Register(handler Handler) error {
 	if handler == nil {
 		return ErrNilHandler
@@ -81,8 +81,8 @@ func (r *Router) Register(handler Handler) error {
 	return nil
 }
 
-// Handle dispatches t to the handler registered for t.Kind() and returns its
-// result, or ErrUnhandledKind when none is registered.
+// Handle dispatches t to the task handler registered for t.Kind() and returns
+// its result, or ErrUnhandledKind when none is registered.
 func (r *Router) Handle(ctx context.Context, t Task) error {
 	r.mu.RLock()
 	handler := r.handlers[t.Kind()]

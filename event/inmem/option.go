@@ -23,7 +23,7 @@ func WithLogger(logger *slog.Logger) Option {
 }
 
 // WithPropagator sets the cross-boundary context propagator used to capture
-// metadata on Dispatch and restore it onto each handler's ctx.
+// metadata on Dispatch and restore it onto each event handler's ctx.
 func WithPropagator(propagator observe.Propagator) Option {
 	return func(d *Dispatcher) {
 		if propagator != nil {
@@ -33,7 +33,7 @@ func WithPropagator(propagator observe.Propagator) Option {
 }
 
 // WithObserver sets the semantic observer notified for dispatch rejections and
-// handler executions.
+// event handler executions.
 func WithObserver(observer observe.Observer) Option {
 	return func(d *Dispatcher) {
 		if observer != nil {
@@ -53,8 +53,8 @@ func WithHandlerTimeout(timeout time.Duration) Option {
 }
 
 // WithContextFactory sets a function that derives the context of each Handle
-// call. fn receives the dispatcher-owned handler context and the event; copy
-// caller values from SourceContext(ctx).
+// call. fn receives the dispatcher-owned event handler context and the event;
+// copy caller values from SourceContext(ctx).
 func WithContextFactory(fn func(context.Context, event.Event) context.Context) Option {
 	return func(d *Dispatcher) {
 		d.contextFactory = fn
@@ -62,14 +62,14 @@ func WithContextFactory(fn func(context.Context, event.Event) context.Context) O
 }
 
 // WithUnhandledEventHandler sets a hook for accepted events whose Kind has no
-// subscribed handler. Without it, such events are logged as warnings.
+// subscribed event handler. Without it, such events are logged as warnings.
 func WithUnhandledEventHandler(fn func(UnhandledContext)) Option {
 	return func(d *Dispatcher) {
 		d.unhandledEventHandler = fn
 	}
 }
 
-// WithPanicHandler sets a hook for recovered handler panics.
+// WithPanicHandler sets a hook for recovered event handler panics.
 func WithPanicHandler(fn func(PanicContext)) Option {
 	return func(d *Dispatcher) {
 		d.panicHandler = fn

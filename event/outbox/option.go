@@ -124,8 +124,8 @@ func WithRetention(d time.Duration) Option {
 	}
 }
 
-// WithBestEffort sets the dispatcher of best-effort handlers, such as an
-// event/inmem.Dispatcher. See "Handlers".
+// WithBestEffort sets the dispatcher of best-effort event handlers, such as
+// an event/inmem.Dispatcher. See "Must-run event handlers".
 func WithBestEffort(dispatcher event.Dispatcher) Option {
 	return func(c *config) {
 		c.bestEffort = dispatcher
@@ -133,8 +133,8 @@ func WithBestEffort(dispatcher event.Dispatcher) Option {
 }
 
 // WithPropagator sets the observe.Propagator used to capture trace context
-// during dispatch and restore it onto each handler's ctx in the Relay. See
-// "Context".
+// during dispatch and restore it onto each must-run event handler's ctx in
+// the Relay. See "Context".
 func WithPropagator(propagator observe.Propagator) Option {
 	return func(c *config) {
 		if propagator != nil {

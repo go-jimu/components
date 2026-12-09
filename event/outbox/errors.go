@@ -9,10 +9,10 @@ import (
 
 // Errors returned by this package. Compare with errors.Is.
 var (
-	// ErrPermanent marks a handler error that retrying cannot fix, as in
-	// fmt.Errorf("%w: account closed", outbox.ErrPermanent). It aliases
-	// retry.ErrPermanent so permanent error classification works uniformly
-	// across components. See "Failures".
+	// ErrPermanent marks a must-run event handler error that retrying cannot
+	// fix, as in fmt.Errorf("%w: account closed", outbox.ErrPermanent). It
+	// aliases retry.ErrPermanent so permanent error classification works
+	// uniformly across components. See "Failures".
 	ErrPermanent = retry.ErrPermanent
 
 	// ErrLeaseLost means a Store refused a record update under a lease that
@@ -20,7 +20,7 @@ var (
 	ErrLeaseLost = errors.New("outbox: record lease lost")
 
 	// ErrNoDelivery means MarkDone got a ctx that does not come from a Handle
-	// that is running. See "Handlers".
+	// that is running. See "Must-run event handlers".
 	ErrNoDelivery = errors.New("outbox: ctx carries no running delivery")
 
 	// ErrRecordNotFound means a Store has no record with that ID in a state

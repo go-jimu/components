@@ -11,15 +11,16 @@
 //
 // Read by task:
 //   - Publishing a message: "Kind", "Publishing".
-//   - Writing a handler: "Kind", "Handlers", "Middleware", "Failures".
+//   - Writing a message handler: "Kind", "Message handlers", "Middleware",
+//     "Failures".
 //   - Composing a consumer: "Consuming".
 //   - Writing a provider adapter: "Providers", "Failures".
 //
 // # Kind
 //
-// Kind is the semantic contract that routes a message to its handlers and
-// names its payload type. For protobuf payloads, derive it with KindOf, which
-// returns the payload's protobuf full name, such as
+// Kind is the semantic contract that routes a message to its message handlers
+// and names its payload type. For protobuf payloads, derive it with KindOf,
+// which returns the payload's protobuf full name, such as
 // "user.integration.v1.UserRegisteredV1". Use the same KindOf call on every
 // side: when constructing the message, when registering the payload factory,
 // and in Handler.Listening. Version a contract by versioning the protobuf
@@ -41,11 +42,12 @@
 //	}
 //	return publisher.Publish(ctx, msg)
 //
-// A message published from a must-run handler of
+// A message published from a must-run event handler of
 // github.com/go-jimu/components/event/outbox is retried with its event, and
 // each retry must carry the same ID for a consumer to deduplicate it: bind
-// such a handler with github.com/go-jimu/components/event/outbox/publish.Bind,
-// which sets the ID, instead of calling New in it.
+// such an event handler with
+// github.com/go-jimu/components/event/outbox/publish.Bind, which sets the ID,
+// instead of calling New in it.
 //
 // Runtime composition wraps the provider's Publisher once with
 // PropagatingPublisher(pub, propagator), so every message carries the trace of
@@ -58,14 +60,15 @@
 //
 //  1. Build a PayloadRegistry and pass it to the provider as its
 //     PayloadResolver, for example kafka.WithPayloadResolver.
-//  2. Subscribe each handler as "Handlers" describes. Bind[P] registers the
-//     payload factory too; register the factories of a handler subscribed
-//     with Subscriber.Subscribe with PayloadRegistry.Register.
+//  2. Subscribe each message handler as "Message handlers" describes. Bind[P]
+//     registers the payload factory too; register the factories of a message
+//     handler subscribed with Subscriber.Subscribe with
+//     PayloadRegistry.Register.
 //  3. Run the provider via github.com/go-jimu/components/lifecycle.
 //
-// # Handlers
+// # Message handlers
 //
-// Choose how to implement a handler by cardinality:
+// Choose how to implement a message handler by cardinality:
 //   - Single-message handlers: prefer Bind[P] or NewHandler[P], which derive
 //     Kind via KindOf (overridable with WithKind), validate the protobuf
 //     pointer type at construction, and reject unexpected payload types with
@@ -76,8 +79,8 @@
 // Handle returns nil when the message is fully handled, and the provider marks
 // delivery complete. Return a non-nil error only when the provider should
 // apply its failure policy, such as retry or dead-letter. Providers may
-// deliver a message more than once, so make handlers idempotent, for example
-// with message/inbox keyed by Message.ID.
+// deliver a message more than once, so make message handlers idempotent, for
+// example with message/inbox keyed by Message.ID.
 //
 // # Middleware
 //
@@ -102,10 +105,10 @@
 //
 // A message-level failure that matches ErrPermanent (aliased to
 // retry.ErrPermanent) is one retrying cannot fix, such as a payload that
-// breaks its published contract. A handler marks it by wrapping ErrPermanent,
-// as in fmt.Errorf("%w: email is required", message.ErrPermanent), and stays
-// free of provider packages. A provider's default failure policy does not
-// retry it.
+// breaks its published contract. A message handler marks it by wrapping
+// ErrPermanent, as in fmt.Errorf("%w: email is required",
+// message.ErrPermanent), and stays free of provider packages. A provider's
+// default failure policy does not retry it.
 //
 // # Providers
 //

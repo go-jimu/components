@@ -1,6 +1,6 @@
 // Package task defines provider-neutral background task contracts: Task
-// envelopes, handlers and routing, enqueue policy, periodic schedules, and
-// middleware. A provider adapter, such as
+// envelopes, task handlers and routing, enqueue policy, periodic schedules,
+// and middleware. A provider adapter, such as
 // github.com/go-jimu/contrib/task/asynq, maps them onto a concrete system and
 // owns storage, acknowledgement, retry, dead-letter, and locking behavior.
 // Runtime lifecycle belongs to github.com/go-jimu/components/lifecycle.
@@ -10,15 +10,16 @@
 // alone imports the adapter and its SDK.
 //
 // Read by task:
-//   - Writing a handler: "Handling", "Middleware".
+//   - Writing a task handler: "Handling", "Middleware".
 //   - Enqueueing a task: "Creating and enqueueing tasks", "Task ID".
 //   - Defining a periodic task: "Periodic tasks".
 //   - Writing a provider adapter: "Provider adapters".
 //
 // # Vocabulary
 //
-// Kind is the semantic contract that routes a task to its handler and names
-// its payload schema; providers map it to their own topics, streams, or keys.
+// Kind is the semantic contract that routes a task to its task handler and
+// names its payload schema; providers map it to their own topics, streams, or
+// keys.
 // Queue is an optional provider-facing lane name. The payload schema is Kind
 // plus the registered Go payload type; PayloadCodec (JSON, protobuf, YAML,
 // TOML) is only the byte encoding. ID is a caller-assigned identity for one
@@ -27,11 +28,13 @@
 //
 // # Handling
 //
-// A Router holds at most one Handler per Kind. Choose how to write a handler:
+// A Router holds at most one Handler per Kind. Choose how to write a task
+// handler:
 //
-//   - Single-payload typed handlers: prefer Bind[T] (one-step schema
-//     registration + handler registration) or NewHandler[T], which decode into
-//     *T automatically and reject malformed bytes with ErrPermanent.
+//   - Single-payload typed task handlers: prefer Bind[T] (one-step schema
+//     registration + task handler registration) or NewHandler[T], which
+//     decode into *T automatically and reject malformed bytes with
+//     ErrPermanent.
 //   - Raw Task handlers or multi-dependency structs: implement Handler (Kind
 //     plus Handle) directly, or use NewRawHandler for a closure.
 //
@@ -49,7 +52,7 @@
 //     codec, with ErrPermanent.
 //
 // A provider may deliver a task more than once and run Handle concurrently, so
-// make handlers idempotent and safe for concurrent use.
+// make task handlers idempotent and safe for concurrent use.
 //
 // # Middleware
 //
@@ -107,6 +110,6 @@
 // An adapter implements Enqueuer, Registrar (usually by wrapping a Router),
 // one of lifecycle.Service (with lifecycle.Exiter when its server can stop on
 // its own) or lifecycle.Runner, and optionally PeriodicRegistrar. Its
-// worker stores ExecutionInfo in the handler's ctx with
+// worker stores ExecutionInfo in the task handler's ctx with
 // ContextWithExecutionInfo. task/README.md holds the adapter checklist.
 package task

@@ -9,8 +9,8 @@ import (
 
 type (
 	// Handler wraps a slog.Handler and runs HandleFuncs on every record before
-	// passing it on. Handlers derived through WithAttrs and WithGroup share the
-	// HandleFuncs, so a later Apply reaches them as well.
+	// passing it on. Slog handlers derived through WithAttrs and WithGroup
+	// share the HandleFuncs, so a later Apply reaches them as well.
 	Handler struct {
 		handler slog.Handler
 		hooks   *hooks
@@ -20,8 +20,8 @@ type (
 	// Handler.Apply.
 	HandlerOption func(*Handler)
 
-	// HandleFunc runs on every record before the wrapped handler sees it, for
-	// example to add attributes from ctx with r.AddAttrs. It runs on the
+	// HandleFunc runs on every record before the wrapped slog handler sees it,
+	// for example to add attributes from ctx with r.AddAttrs. It runs on the
 	// logging goroutine, so make it fast and safe for concurrent use.
 	HandleFunc func(context.Context, *slog.Record)
 )
@@ -76,13 +76,13 @@ func (ch *Handler) clone(hdl slog.Handler) *Handler {
 	return &Handler{handler: hdl, hooks: ch.hooks}
 }
 
-// Enabled reports whether the wrapped handler handles level.
+// Enabled reports whether the wrapped slog handler handles level.
 func (ch *Handler) Enabled(ctx context.Context, level slog.Level) bool {
 	return ch.handler.Enabled(ctx, level)
 }
 
 // Handle runs the HandleFuncs in the order they were added, then passes r to
-// the wrapped handler and returns its error.
+// the wrapped slog handler and returns its error.
 func (ch *Handler) Handle(ctx context.Context, r slog.Record) error {
 	for _, fn := range ch.hooks.load() {
 		fn(ctx, &r)
@@ -90,22 +90,22 @@ func (ch *Handler) Handle(ctx context.Context, r slog.Record) error {
 	return ch.handler.Handle(ctx, r)
 }
 
-// WithAttrs returns a Handler that wraps the wrapped handler's WithAttrs and
-// shares this Handler's HandleFuncs.
+// WithAttrs returns a Handler that wraps the wrapped slog handler's WithAttrs
+// and shares this Handler's HandleFuncs.
 func (ch *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	hdl := ch.handler.WithAttrs(attrs)
 	return ch.clone(hdl)
 }
 
-// WithGroup returns a Handler that wraps the wrapped handler's WithGroup and
-// shares this Handler's HandleFuncs.
+// WithGroup returns a Handler that wraps the wrapped slog handler's WithGroup
+// and shares this Handler's HandleFuncs.
 func (ch *Handler) WithGroup(name string) slog.Handler {
 	hdl := ch.handler.WithGroup(name)
 	return ch.clone(hdl)
 }
 
-// Apply applies opt to the handler. A nil opt is ignored. It is safe to call
-// concurrently with logging.
+// Apply applies opt to the slog handler. A nil opt is ignored. It is safe to
+// call concurrently with logging.
 func (ch *Handler) Apply(opt HandlerOption) {
 	if opt != nil {
 		opt(ch)

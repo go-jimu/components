@@ -26,7 +26,8 @@ func WithDecodeCodec(codecName string) HandlerOption {
 	}
 }
 
-// WithMiddleware wraps the typed handler with middleware in declaration order.
+// WithMiddleware wraps the typed task handler with middleware in declaration
+// order.
 func WithMiddleware(middleware ...Middleware) HandlerOption {
 	return func(c *handlerConfig) {
 		c.middleware = append(c.middleware, middleware...)
@@ -116,8 +117,8 @@ func NewHandler[T any](kind Kind, fn func(context.Context, Task, *T) error, opts
 }
 
 // Bind registers schema T for def in registry and registers the typed Handler
-// on registrar in one step. If registrar rejects the handler, any newly added
-// schema registration is rolled back so registry is not left partially
+// on registrar in one step. If registrar rejects the task handler, any newly
+// added schema registration is rolled back so registry is not left partially
 // populated.
 func Bind[T any](
 	registry *SchemaRegistry,

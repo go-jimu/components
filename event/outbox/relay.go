@@ -332,7 +332,8 @@ func (o *Outbox) retry(execCtx, logCtx context.Context, lease Lease, cause error
 		delay = 0
 	}
 	// Only immediate shutdown interruption resets delay to 0; lease expiration
-	// follows normal backoff so slow handlers cannot spin in a tight loop.
+	// follows normal backoff so slow must-run event handlers cannot spin in a
+	// tight loop.
 	if execCtx.Err() != nil {
 		delay = 0
 	}

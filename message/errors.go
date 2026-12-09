@@ -15,12 +15,13 @@ var (
 	// ErrEmptyID means WithID was given an empty ID. Omit WithID to have New
 	// generate one.
 	ErrEmptyID = errors.New("message: id is empty")
-	// ErrNilHandler means Subscribe or NewHandler received a nil handler.
+	// ErrNilHandler means Subscribe or NewHandler received a nil message
+	// handler.
 	ErrNilHandler = errors.New("message: handler is nil")
-	// ErrNoListening means a handler's Listening returned no kinds.
+	// ErrNoListening means a message handler's Listening returned no kinds.
 	ErrNoListening = errors.New("message: handler listens to no kinds")
-	// ErrUnhandledKind means Router.Handle found no handler for the message
-	// kind. Providers treat it as a message-level failure.
+	// ErrUnhandledKind means Router.Handle found no message handler for the
+	// message kind. Providers treat it as a message-level failure.
 	ErrUnhandledKind = errors.New("message: kind is unhandled")
 	// ErrUnknownKind means PayloadRegistry.Resolve has no factory for the
 	// kind. See "Consuming".

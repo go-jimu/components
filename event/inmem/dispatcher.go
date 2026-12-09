@@ -33,12 +33,12 @@ var (
 	ErrNotStarted = errors.New("inmem: dispatcher has not been started")
 )
 
-// UnhandledContext describes an event that has no registered handler.
+// UnhandledContext describes an event that has no registered event handler.
 type UnhandledContext struct {
 	Event event.Event
 }
 
-// PanicContext describes a handler panic recovered by the dispatcher.
+// PanicContext describes an event handler panic recovered by the dispatcher.
 type PanicContext struct {
 	Event   event.Event
 	Handler event.Handler
@@ -125,7 +125,7 @@ var (
 )
 
 // New creates an in-process Dispatcher without starting its workers. Subscribe
-// handlers, call Start to run workers, and call Shutdown during shutdown.
+// event handlers, call Start to run workers, and call Shutdown during shutdown.
 func New(opts ...Option) *Dispatcher {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	d := &Dispatcher{
@@ -193,7 +193,7 @@ func (d *Dispatcher) Start(ctx context.Context) error {
 }
 
 // Subscribe registers handler for each kind returned by handler.Listening.
-// Handlers of one kind run in subscription order. It returns
+// Event handlers of one kind run in subscription order. It returns
 // event.ErrNilHandler, event.ErrNoListening, event.ErrEmptyKind, or, once
 // Shutdown has started, event.ErrDispatcherClosed, and registers nothing then.
 // It is safe for concurrent use.
@@ -323,7 +323,7 @@ func (d *Dispatcher) availability() error {
 }
 
 // admit queues accepted, waiting for space as "Capacity" describes. ctx is the
-// source context handlers read through SourceContext.
+// source context event handlers read through SourceContext.
 func (d *Dispatcher) admit(ctx context.Context, accepted []queued) error {
 	if len(accepted) == 0 {
 		return nil
@@ -446,9 +446,10 @@ func (d *Dispatcher) signalSpaceFreedLocked() {
 }
 
 // Shutdown drains accepted events (including follow-ups dispatched by running
-// handlers) and returns nil once idle. When ctx ends first, Shutdown rejects
-// new events, cancels running handler contexts, reports interrupted events,
-// and returns ctx.Err(). Shutdown is idempotent. See "Shutdown".
+// event handlers) and returns nil once idle. When ctx ends first, Shutdown
+// rejects new events, cancels running event handler contexts, reports
+// interrupted events, and returns ctx.Err(). Shutdown is idempotent. See
+// "Shutdown".
 func (d *Dispatcher) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -744,8 +745,8 @@ func (d *Dispatcher) handlerContext(item queued) (context.Context, context.Cance
 
 type followUpKey struct{}
 
-// followUpMark marks a handler ctx: DispatchAll with it skips the capacity
-// check while the handler runs, and only then; see "Capacity".
+// followUpMark marks an event handler ctx: DispatchAll with it skips the
+// capacity check while the event handler runs, and only then; see "Capacity".
 type followUpMark struct {
 	d       *Dispatcher
 	running atomic.Bool

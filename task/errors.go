@@ -13,9 +13,11 @@ var (
 	ErrEmptyKind = errors.New("task: kind is empty")
 	// ErrNilHandler means a nil Handler or HandleFunc was registered or called.
 	ErrNilHandler = errors.New("task: handler is nil")
-	// ErrUnhandledKind means Router.Handle found no handler for the task kind.
+	// ErrUnhandledKind means Router.Handle found no task handler for the task
+	// kind.
 	ErrUnhandledKind = errors.New("task: kind is unhandled")
-	// ErrDuplicateHandler means a Router already has a handler for the kind.
+	// ErrDuplicateHandler means a Router already has a task handler for the
+	// kind.
 	ErrDuplicateHandler = errors.New("task: handler is already registered")
 	// ErrDuplicateKind means a SchemaRegistry already maps the task kind to a
 	// different payload Go type.
@@ -86,8 +88,8 @@ var (
 	// of the task's content. See "Task ID".
 	ErrDuplicate = errors.New("task: duplicate task already exists")
 
-	// ErrPermanent marks a handler failure as permanent: the provider stops
-	// retrying a task whose Handle error wraps it. It aliases
+	// ErrPermanent marks a task handler failure as permanent: the provider
+	// stops retrying a task whose Handle error wraps it. It aliases
 	// retry.ErrPermanent so permanent error classification works uniformly
 	// across components. See "Handling".
 	ErrPermanent = retry.ErrPermanent

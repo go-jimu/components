@@ -1,6 +1,6 @@
 // Package outboxtest provides Store, an in-memory outbox.Store for unit tests
-// of use cases and handlers, and TestStore, the conformance suite a Store
-// adapter passes. Pair Store with a transaction.Manager over a
+// of use cases and must-run event handlers, and TestStore, the conformance
+// suite a Store adapter passes. Pair Store with a transaction.Manager over a
 // transactiontest.Driver.
 package outboxtest
 

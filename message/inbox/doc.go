@@ -34,12 +34,12 @@
 // # Middleware
 //
 // Inbox.Middleware wraps a message.HandleFunc so every delivered message runs
-// inside Inbox.Within(ctx, consumer, msg.ID(), ...). Give every handler its
-// own consumer name: handlers of one Kind sharing a name deduplicate each
-// other's messages away. A message without an ID fails with
-// message.ErrPermanent, since it cannot be deduplicated. Wrap a handler that
-// writes through repositories directly; for a use case that opens its own
-// Within, call JoinTx inside it instead.
+// inside Inbox.Within(ctx, consumer, msg.ID(), ...). Give every message
+// handler its own consumer name: message handlers of one Kind sharing a name
+// deduplicate each other's messages away. A message without an ID fails with
+// message.ErrPermanent, since it cannot be deduplicated. Wrap a message
+// handler that writes through repositories directly; for a use case that
+// opens its own Within, call JoinTx inside it instead.
 //
 // # Retention
 //

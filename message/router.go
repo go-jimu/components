@@ -15,21 +15,22 @@ type Publisher interface {
 
 // Handler processes integration messages for the kinds returned by Listening.
 // Handle returns nil when it has fully handled the message; a non-nil error is
-// a message-level failure. See "Handlers" and "Failures".
+// a message-level failure. See "Message handlers" and "Failures".
 type Handler interface {
 	Listening() []Kind
 	Handle(context.Context, Message) error
 }
 
 // Subscriber registers message handlers. Subscribe returns an error when the
-// handler cannot be registered; see Router.Subscribe for the base errors.
+// message handler cannot be registered; see Router.Subscribe for the base
+// errors.
 // Subscribe only registers; runtime lifecycle belongs to
 // github.com/go-jimu/components/lifecycle.
 type Subscriber interface {
 	Subscribe(Handler) error
 }
 
-// Router registers handlers by Kind and dispatches messages to them
+// Router registers message handlers by Kind and dispatches messages to them
 // sequentially. Providers use it to implement Subscriber; its methods are
 // safe for concurrent use.
 type Router struct {
@@ -49,9 +50,9 @@ func NewRouter() *Router {
 // Subscribe registers handler for each kind returned by Listening, after
 // which Handle routes messages of those kinds to it.
 //
-// Duplicate kinds from the same handler are ignored. It returns ErrNilHandler,
-// ErrNoListening, or ErrEmptyKind, and registers nothing, when handler is nil,
-// listens to no kinds, or lists an empty kind.
+// Duplicate kinds from the same message handler are ignored. It returns
+// ErrNilHandler, ErrNoListening, or ErrEmptyKind, and registers nothing, when
+// handler is nil, listens to no kinds, or lists an empty kind.
 func (r *Router) Subscribe(handler Handler) error {
 	if handler == nil {
 		return ErrNilHandler
@@ -84,12 +85,12 @@ func (r *Router) Subscribe(handler Handler) error {
 	return nil
 }
 
-// Handle dispatches msg to all handlers registered for msg.Kind().
+// Handle dispatches msg to all message handlers registered for msg.Kind().
 //
-// Handlers run sequentially in subscription order. Routing stops at the first
-// handler error and returns that error so the caller can avoid acknowledging a
-// partially handled message. ErrUnhandledKind is returned when no handler is
-// registered for the message kind.
+// Message handlers run sequentially in subscription order. Routing stops at
+// the first message handler error and returns that error so the caller can
+// avoid acknowledging a partially handled message. ErrUnhandledKind is
+// returned when no message handler is registered for the message kind.
 func (r *Router) Handle(ctx context.Context, msg Message) error {
 	r.mu.RLock()
 	handlers := append([]Handler(nil), r.handlers[msg.Kind()]...)

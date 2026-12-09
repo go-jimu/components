@@ -20,9 +20,9 @@ import (
 	"github.com/go-jimu/components/transaction"
 )
 
-// Outbox records a transaction's events for its must-run handlers and runs
-// them through its Relay after commit. It implements event.Dispatcher and
-// lifecycle.Runner; see "Runtime composition". Its methods are safe for
+// Outbox records a transaction's events for its must-run event handlers and
+// runs them through its Relay after commit. It implements event.Dispatcher
+// and lifecycle.Runner; see "Runtime composition". Its methods are safe for
 // concurrent use.
 type Outbox struct {
 	store    Store
@@ -75,7 +75,7 @@ func New(store Store, registry *Registry, opts ...Option) (*Outbox, error) {
 	}, nil
 }
 
-// Subscribe adds a must-run handler; subscribe every one before traffic
+// Subscribe adds a must-run event handler; subscribe every one before traffic
 // starts. It returns ErrNilHandler, ErrInvalidHandler, ErrDuplicateHandler, or
 // ErrUnregisteredKind wrapped when the Registry lacks one of its kinds.
 func (o *Outbox) Subscribe(h Handler) error {

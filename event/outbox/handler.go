@@ -11,11 +11,12 @@ import (
 	"github.com/go-jimu/components/transaction"
 )
 
-// Handler is a must-run handler. See "Handlers".
+// Handler is a must-run event handler. See "Must-run event handlers".
 type Handler interface {
-	// Name keys the handler's records; keep it stable, see "Handlers".
+	// Name keys the must-run event handler's records; keep it stable, see
+	// "Must-run event handlers".
 	Name() string
-	// Listening returns the kinds the handler runs for.
+	// Listening returns the kinds the must-run event handler runs for.
 	Listening() []event.Kind
 	// Handle runs one event. Its error decides what follows: nil moves on,
 	// ErrPermanent fails the record, anything else retries; see "Failures".
@@ -30,7 +31,7 @@ type Middleware func(next HandleFunc) HandleFunc
 
 // Chain wraps handler with middleware in declaration order: the first
 // middleware is the outermost, so Chain(h, a, b) runs a, then b, then h. Nil
-// middleware is skipped; Chain of a nil handler returns nil.
+// middleware is skipped; Chain of a nil Handler returns nil.
 func Chain(handler Handler, middleware ...Middleware) Handler {
 	if handler == nil {
 		return nil
@@ -60,7 +61,8 @@ type handlerConfig struct {
 	middleware []Middleware
 }
 
-// WithMiddleware wraps the typed handler with middleware in declaration order.
+// WithMiddleware wraps the typed must-run event handler with middleware in
+// declaration order.
 func WithMiddleware(middleware ...Middleware) HandlerOption {
 	return func(c *handlerConfig) {
 		c.middleware = append(c.middleware, middleware...)
@@ -115,7 +117,7 @@ func NewHandler[E event.Event](name string, fn func(context.Context, E) error, o
 // Bind registers event type E in ob's Registry and subscribes a typed Handler
 // under name in one step. If Subscribe fails, Bind removes the Registry entry
 // it added. It returns ErrInvalidHandler for a nil ob, and the NewHandler and
-// Subscribe errors. See "Handlers".
+// Subscribe errors. See "Must-run event handlers".
 func Bind[E event.Event](ob *Outbox, name string, fn func(context.Context, E) error, opts ...HandlerOption) error {
 	if ob == nil {
 		return ErrInvalidHandler
@@ -136,7 +138,7 @@ func Bind[E event.Event](ob *Outbox, name string, fn func(context.Context, E) er
 }
 
 // Delivery identifies one run of one event. Key is the same on every retry
-// of that event; see "Handlers".
+// of that event; see "Must-run event handlers".
 type Delivery struct {
 	RecordID string
 	// Index is the event's position in the record.
@@ -192,7 +194,7 @@ type markKey struct{ run *running }
 
 // MarkDone stores, in the transaction ctx is in, that the event Handle runs
 // is done, so that transaction's writes take effect exactly once; see
-// "Handlers".
+// "Must-run event handlers".
 func MarkDone(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNoDelivery

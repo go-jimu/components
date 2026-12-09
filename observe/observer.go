@@ -93,7 +93,7 @@ const (
 	OutcomeDuplicate Outcome = "duplicate"
 	// OutcomeConflict reports a concurrency or fingerprint conflict.
 	OutcomeConflict Outcome = "conflict"
-	// OutcomePanic reports a recovered handler panic.
+	// OutcomePanic reports a recovered panic in the observed operation.
 	OutcomePanic Outcome = "panic"
 	// OutcomeLeaseLost reports a lost distributed lease.
 	OutcomeLeaseLost Outcome = "lease_lost"

@@ -67,7 +67,7 @@ func New(opt Options) *slog.Logger {
 	return logger
 }
 
-// Apply applies opt to the handler of the logger created by New; an opt
+// Apply applies opt to the slog handler of the logger created by New; an opt
 // applied before New takes effect when New runs. It is safe to call
 // concurrently with logging.
 func Apply(opt HandlerOption) {
