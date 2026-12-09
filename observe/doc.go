@@ -50,10 +50,10 @@
 // another request committed, on the trace it propagated. Its store updates,
 // advance, retry, fail, complete, and release, are observed only when they
 // find the lease lost (OutcomeLeaseLost); other store errors are logged.
-// event.inmem runs its handlers in the dispatching process, and message.inbox
-// runs inside the message handle span. No component observes the producer
-// side: a broker or task client adapter, such as an OpenTelemetry-instrumented
-// client, records the publish.
+// event.inmem runs its best-effort event handlers in the dispatching process,
+// and message.inbox runs inside the message handle span. No component observes
+// the producer side: a broker or task client adapter, such as an
+// OpenTelemetry-instrumented client, records the publish.
 //
 // A failure is OutcomeRetried only where the component knows a retry
 // follows: event/outbox, which schedules its own retries, and task, whose

@@ -29,7 +29,7 @@ live in `contrib` and `template`.
    codecs).
 5. **Pragmatic generics**: Keep non-generic `Handler` interfaces as the
    extension seam; offer single-type-parameter generic adapters and one-step
-   binding for single-type handlers.
+   binding for single-type event, message, and task handlers.
 6. **Executable contracts**: Every `Store` interface ships with a `<pkg>test`
    in-memory store and `TestStore` conformance suite.
 
@@ -68,7 +68,7 @@ components/
 │   ├── inmem/                    # [L2] In-memory best-effort worker pool (lifecycle.Service)
 │   └── outbox/                   # [L2] Transactional outbox + Relay (lifecycle.Runner)
 │       ├── outboxtest/           # In-memory store + Store conformance suite
-│       └── publish/              # [L2] Must-run handler publishing a message keyed by its Delivery
+│       └── publish/              # [L2] Must-run event handler publishing a message keyed by its Delivery
 ├── fsm/                          # [L0] Polymorphic finite state machine
 ├── idempotency/                  # [L2] Write-endpoint idempotency state machine
 │   └── idempotencytest/          # In-memory store + Store conformance suite
@@ -255,8 +255,8 @@ type Readier interface { // optional on Runner: Run sets up before it serves
 
 // Gate coordinates two-phase shutdown between Run and Shutdown:
 //   - stopCtx cancels when Shutdown begins or Run's ctx ends (stop taking work);
-//   - workCtx keeps Run's values, not its cancellation, so in-flight handlers
-//     finish; it is canceled only when Shutdown's ctx expires or Run exits.
+//   - workCtx keeps Run's values, not its cancellation, so in-flight work
+//     finishes; it is canceled only when Shutdown's ctx expires or Run exits.
 type Gate struct { /* ... */ }
 func (g *Gate) Begin(ctx context.Context) (stopCtx, workCtx context.Context, done func(), err error)
 func (g *Gate) Shutdown(ctx context.Context) error
@@ -348,10 +348,10 @@ func Start(ctx context.Context, observer Observer, op Operation) (context.Contex
 
 ## 4. Async Ergonomics & Generic Adapters (go-jimu/components#99)
 
-Boundary rule across all async packages: **single-type handlers prefer the
-single-type-parameter generic adapter and one-step binding helper; multi-kind
-aggregators (projectors, forwarders, generic middleware) implement the
-non-generic `Handler` interface directly.** No multi-parameter pointer tricks,
+Boundary rule across all async packages: **single-type event, message, and
+task handlers prefer the single-type-parameter generic adapter and one-step
+binding helper; multi-kind aggregators (projectors, forwarders, generic
+middleware) implement the non-generic `Handler` interface directly.** No multi-parameter pointer tricks,
 no `init()` global registration.
 
 - **`event`**: `event.NewHandler[E event.Event](fn func(context.Context, E)) (Handler, error)` (accepts both `E` and `*E` at dispatch) and `event.Bind[E event.Event](sub Subscriber, fn func(context.Context, E)) error`; `Subscriber.Subscribe(Handler) error`.
@@ -381,7 +381,7 @@ consumer's inbox:
 | Pattern | Package | Responsibility |
 |---|---|---|
 | Transactional Outbox | `event/outbox` (+ `outboxtest`) | Record must-run domain events atomically with aggregate writes and relay them after commit |
-| Reliable Publish | `event/outbox/publish` | Bind a must-run handler that publishes an integration message whose ID is the event's `Delivery` key, so every Relay retry publishes the same message |
+| Reliable Publish | `event/outbox/publish` | Bind a must-run event handler that publishes an integration message whose ID is the event's `Delivery` key, so every Relay retry publishes the same message |
 | Transactional Inbox | `message/inbox` (+ `inboxtest`) | Deduplicate `(consumer, message_id)` inside the consumer's local transaction (`Within`, `JoinTx`, `Middleware`, `lifecycle.Runner` purge) |
 | Write Idempotency | `idempotency` (+ `idempotencytest`) | Lease-fenced `in_progress` → `completed` response snapshot state machine with SHA-256 request `Fingerprint` (`Execute`, `ExecuteWithin`, `Do`, `DoWithin`, `lifecycle.Runner` purge) |
 

@@ -38,11 +38,11 @@ type Outgoing struct {
 	Headers map[string]string
 }
 
-// Bind registers E on ob and subscribes, under name, a must-run handler that
-// publishes translate(e) through pub, under the message ID "Message ID"
-// describes. It returns ErrNilPublisher for a nil pub,
-// outbox.ErrNilHandler for a nil translate, and the errors of outbox.Bind.
-// See "Usage" and "Failures".
+// Bind registers E on ob and subscribes, under name, a must-run event handler
+// that publishes translate(e) through pub, under the message ID "Message ID"
+// describes. It returns ErrNilPublisher for a nil pub, outbox.ErrNilHandler
+// for a nil translate, and the errors of outbox.Bind. See "Usage" and
+// "Failures".
 func Bind[E event.Event](
 	ob *outbox.Outbox,
 	name string,

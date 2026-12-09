@@ -77,7 +77,8 @@ func (h typedHandler[E]) convert(ev Event) (E, bool) {
 // wiring bug: Handle panics with an error matching ErrInvalidEvent, which a
 // dispatcher recovers and reports. It returns ErrNilHandler for a nil fn and
 // ErrInvalidEvent wrapped when E's zero value has an empty Kind or panics
-// while reporting it. For multi-event handlers, implement Handler directly.
+// while reporting it. For an event handler of several event types, implement
+// Handler directly.
 func NewHandler[E Event](fn func(context.Context, E)) (Handler, error) {
 	if fn == nil {
 		return nil, ErrNilHandler

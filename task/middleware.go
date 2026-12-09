@@ -16,7 +16,7 @@ type Middleware func(HandleFunc) HandleFunc
 
 // Chain wraps handler with middleware in declaration order: the first
 // middleware is the outermost, so Chain(h, a, b) runs a, then b, then h. Nil
-// middleware is skipped. Chain of a nil handler returns nil.
+// middleware is skipped. Chain of a nil task handler returns nil.
 func Chain(handler Handler, middleware ...Middleware) Handler {
 	if handler == nil {
 		return nil
@@ -47,8 +47,8 @@ func ChainFunc(fn HandleFunc, middleware ...Middleware) HandleFunc {
 	return fn
 }
 
-// Recover converts a handler panic into an error wrapping ErrPanic. It returns
-// ErrNilHandler when the wrapped function is nil.
+// Recover converts a task handler panic into an error wrapping ErrPanic. It
+// returns ErrNilHandler when the wrapped function is nil.
 func Recover() Middleware {
 	return func(next HandleFunc) HandleFunc {
 		return func(ctx context.Context, t Task) (err error) {
@@ -65,11 +65,12 @@ func Recover() Middleware {
 	}
 }
 
-// Logging logs each handler call: "task handler started" and "task handler
-// completed" at Debug, and "task handler failed" at Warn when the provider
-// retries the task, or at Error when it does not, when the retry budget from
-// ExecutionInfo is unknown, or when the handler panicked. A nil logger means
-// slog.Default(). Pass it before Recover to Chain; see "Middleware".
+// Logging logs each task handler call: "task handler started" and "task
+// handler completed" at Debug, and "task handler failed" at Warn when the
+// provider retries the task, or at Error when it does not, when the retry
+// budget from ExecutionInfo is unknown, or when the task handler panicked. A
+// nil logger means slog.Default(). Pass it before Recover to Chain; see
+// "Middleware".
 func Logging(logger *slog.Logger) Middleware {
 	if logger == nil {
 		logger = slog.Default()

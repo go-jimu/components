@@ -40,10 +40,10 @@ type EncodedEvent struct {
 	Payload []byte
 }
 
-// Record is the outbox record of one must-run handler for one transaction:
-// the events of that transaction the handler listens to, in dispatch order,
-// and how far it has run them. The Relay purges done records after
-// WithRetention.
+// Record is the outbox record of one must-run event handler for one
+// transaction: the events of that transaction the must-run event handler
+// listens to, in dispatch order, and how far it has run them. The Relay
+// purges done records after WithRetention.
 type Record struct {
 	ID      string
 	Handler string
@@ -80,8 +80,8 @@ func LeaseOf(r Record) Lease {
 type ClaimRequest struct {
 	// Owner takes the leases.
 	Owner string
-	// Handlers limits the claim to these handler names: a Relay claims only
-	// records it can run.
+	// Handlers limits the claim to these must-run event handler names: a
+	// Relay claims only records it can run.
 	Handlers []string
 	// Now is the time the claim is evaluated at.
 	Now time.Time
@@ -91,13 +91,13 @@ type ClaimRequest struct {
 	Limit int
 }
 
-// Count is the number of records of one handler in one status.
+// Count is the number of records of one must-run event handler in one status.
 type Count struct {
 	Handler string
 	Status  Status
 	Records int
 	// Oldest is the CreatedAt of the oldest of those records: how long the
-	// handler has been behind.
+	// must-run event handler has been behind.
 	Oldest time.Time
 }
 
@@ -115,7 +115,7 @@ type Store interface {
 	// and transaction.ErrTransactionDone when it has ended.
 	Insert(ctx context.Context, records []Record) error
 	// Claim atomically leases and returns up to Limit pending records whose
-	// handler is in Handlers, whose NextAttemptAt is not after Now, and whose
+	// Handler is in Handlers, whose NextAttemptAt is not after Now, and whose
 	// lease has expired, oldest first. It sets LeaseOwner, LeaseUntil, and
 	// increments Attempts on each.
 	Claim(ctx context.Context, req ClaimRequest) ([]Record, error)
@@ -132,10 +132,10 @@ type Store interface {
 	// Fail, fenced by lease, releases the lease, sets LastError, and marks the
 	// record failed.
 	Fail(ctx context.Context, lease Lease, cause string) error
-	// RetryFailed puts the failed records whose handler is in handlers back
+	// RetryFailed puts the failed records whose Handler is in handlers back
 	// to pending, due at now, and returns how many it reset. Records of other
-	// handlers stay failed, and with no handlers it resets none: Outboxes
-	// sharing the records reset only their own.
+	// must-run event handlers stay failed, and with handlers empty it resets
+	// none: Outboxes sharing the records reset only their own.
 	RetryFailed(ctx context.Context, handlers []string, now time.Time) (int, error)
 	// Skip passes the event at index of a pending or failed record whose
 	// Progress is index: it sets Progress to index+1, marks the record done
@@ -145,8 +145,8 @@ type Store interface {
 	// Purge deletes done records last updated before before, and returns how
 	// many it deleted.
 	Purge(ctx context.Context, before time.Time) (int64, error)
-	// Counts returns the number of pending and failed records per handler and
-	// status, ordered by handler and status.
+	// Counts returns the number of pending and failed records per Handler and
+	// Status, ordered by Handler and Status.
 	Counts(ctx context.Context) ([]Count, error)
 	// Failed returns up to limit failed records, oldest first.
 	Failed(ctx context.Context, limit int) ([]Record, error)

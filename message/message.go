@@ -10,8 +10,8 @@ import (
 )
 
 // Kind names an integration message contract: it routes a message to its
-// handlers and names its payload type. Providers map it onto their own
-// envelope address, such as a topic. See "Kind".
+// message handlers and names its payload type. Providers map it onto their
+// own envelope address, such as a topic. See "Kind".
 type Kind string
 
 // Message is a protobuf integration DTO plus transport-neutral metadata.

@@ -6,8 +6,8 @@ import (
 )
 
 // Kind identifies the kind of a domain event inside one bounded context and
-// routes it to the handlers that listen to it. Use one Kind per event type and
-// a stable name such as "order.paid".
+// routes it to the event handlers that listen to it. Use one Kind per event
+// type and a stable name such as "order.paid".
 type Kind string
 
 // Event is a domain fact raised inside one bounded context.
@@ -38,7 +38,7 @@ type Collection interface {
 	Len() int
 }
 
-// Handler reacts to a domain event asynchronously; see "Handlers".
+// Handler reacts to a domain event asynchronously; see "Event handlers".
 //
 // Subscribe reads Listening once. Handle receives each accepted event of
 // those kinds and owns its failures: best-effort dispatchers do not retry it.
@@ -56,10 +56,10 @@ type Dispatcher interface {
 	DispatchAll(context.Context, []Event) error
 }
 
-// Subscriber registers handlers for domain events. Subscribe every handler
-// before starting the dispatcher. Subscribe returns an error when it cannot
-// register the handler, such as ErrNilHandler, ErrNoListening, ErrEmptyKind,
-// or ErrDispatcherClosed; it registers nothing then.
+// Subscriber registers event handlers for domain events. Subscribe every event
+// handler before starting the dispatcher. Subscribe returns an error when it
+// cannot register the event handler, such as ErrNilHandler, ErrNoListening,
+// ErrEmptyKind, or ErrDispatcherClosed; it registers nothing then.
 type Subscriber interface {
 	Subscribe(Handler) error
 }

@@ -2,14 +2,14 @@
 
 `task` holds provider-neutral background task contracts. The rules live in the
 package documentation, which `go doc -all github.com/go-jimu/components/task`
-prints: handler outcomes and `ErrPermanent`, middleware order, enqueue policy,
-task IDs and `ErrDuplicate`, periodic tasks, and typed schema binding. This
-README walks through the code and holds the provider adapter checklist;
+prints: task handler outcomes and `ErrPermanent`, middleware order, enqueue
+policy, task IDs and `ErrDuplicate`, periodic tasks, and typed schema binding.
+This README walks through the code and holds the provider adapter checklist;
 `example_test.go` runs each pattern.
 
-## Typed handler & one-step binding
+## Typed task handler & one-step binding
 
-Define a payload struct and bind schema + typed handler in one step:
+Define a payload struct and bind schema + typed task handler in one step:
 
 ```go
 type WelcomeEmail struct {
@@ -25,9 +25,9 @@ err := task.Bind(registry, router, def, func(ctx context.Context, t task.Task, p
 })
 ```
 
-For handlers that need raw `Task` access or custom routing, implement `Handler`
-on a struct or use `NewRawHandler`. `ExampleHandler` shows a struct handler
-with `DecodeProto` and `ErrPermanent`.
+For task handlers that need raw `Task` access or custom routing, implement
+`Handler` on a struct or use `NewRawHandler`. `ExampleHandler` shows a struct
+task handler with `DecodeProto` and `ErrPermanent`.
 
 Create the envelope at the application boundary:
 
@@ -86,12 +86,13 @@ complete when it answers each item:
 - [ ] How each enqueue option maps to provider options, including an unset
       `MaxRetry`, and which fields define `WithUnique` duplicates, returned as
       `ErrDuplicate`.
-- [ ] How handler errors are retried, skipped, dead-lettered, or recorded, and
-      what `ErrPermanent` does.
+- [ ] How task handler errors are retried, skipped, dead-lettered, or
+      recorded, and what `ErrPermanent` does.
 - [ ] Which `ExecutionInfo` fields the worker supplies. Without `RetryCount`
       and `MaxRetry`, `Logging` logs every failure at Error.
-- [ ] Whether handlers and periodic tasks can be registered after the worker
-      starts, and how duplicate periodic names are detected in one registrar.
+- [ ] Whether task handlers and periodic tasks can be registered after the
+      worker starts, and how duplicate periodic names are detected in one
+      registrar.
 - [ ] Which one of `lifecycle.Service` or `lifecycle.Runner` the worker and
       scheduler implement (never both), and how they report startup failure
       (`Start`'s error, or `lifecycle.Readier`), two-phase shutdown, and a

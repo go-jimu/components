@@ -21,8 +21,8 @@ type Middleware func(next HandleFunc) HandleFunc
 // Chain returns a Handler that listens to the kinds of handler and runs its
 // Handle through middleware in declaration order: the first middleware is the
 // outermost, so Chain(h, a, b) runs a, then b, then h. Nil middleware is
-// skipped. Chain of a nil handler is nil, which Subscribe rejects with
-// ErrNilHandler. Subscribe the result in place of handler.
+// skipped. Chain of a nil message handler is nil, which Subscribe rejects
+// with ErrNilHandler. Subscribe the result in place of handler.
 func Chain(handler Handler, middleware ...Middleware) Handler {
 	if handler == nil {
 		return nil

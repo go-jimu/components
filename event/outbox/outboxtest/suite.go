@@ -606,7 +606,7 @@ func (s *suite) progressAfterRetry(r outbox.Record) int {
 	return got[0].Progress
 }
 
-// claim claims records of handler "a" at base.
+// claim claims records of must-run event handler "a" at base.
 func (s *suite) claim(limit int) []outbox.Record {
 	s.t.Helper()
 	return s.claimAt("relay-1", []string{"a"}, s.base, limit)

@@ -44,10 +44,10 @@
 //
 // Shutdown(ctx) drains in two phases:
 //
-//  1. Phase 1 (drain): stop taking new work immediately while keeping
-//     in-flight handler contexts alive so running work finishes and commits.
+//  1. Phase 1 (drain): stop taking new work immediately while keeping the
+//     contexts of in-flight work alive so running work finishes and commits.
 //  2. Phase 2 (force): if Shutdown's ctx expires before draining finishes,
-//     cancel in-flight handler contexts and return ctx.Err().
+//     cancel the contexts of in-flight work and return ctx.Err().
 //
 // Run's ctx carries values, such as a component-scoped logger. Ending it
 // starts the same drain as Shutdown: for a Gate-based Runner with no bound,

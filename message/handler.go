@@ -25,7 +25,8 @@ func WithKind(kind Kind) HandlerOption {
 	}
 }
 
-// WithMiddleware wraps the typed handler with middleware in declaration order.
+// WithMiddleware wraps the typed message handler with middleware in
+// declaration order.
 func WithMiddleware(middleware ...Middleware) HandlerOption {
 	return func(c *handlerConfig) {
 		c.middleware = append(c.middleware, middleware...)
@@ -71,7 +72,8 @@ func resolveTypedPayload[P proto.Message](cfg handlerConfig) (Kind, reflect.Type
 // NewHandler constructs a typed Handler for a single protobuf pointer type P
 // (such as *userv1.UserRegisteredV1). It derives Kind via KindOf unless
 // overridden by WithKind, and returns ErrPermanent if a delivered payload has
-// an unexpected Go type. For multi-kind handlers, implement Handler directly.
+// an unexpected Go type. For multi-kind message handlers, implement Handler
+// directly.
 func NewHandler[P proto.Message](fn func(context.Context, Message, P) error, opts ...HandlerOption) (Handler, error) {
 	if fn == nil {
 		return nil, ErrNilHandler
@@ -95,8 +97,9 @@ func NewHandler[P proto.Message](fn func(context.Context, Message, P) error, opt
 
 // Bind registers P's payload factory in registry and subscribes a typed
 // Handler to subscriber in one step. Re-binding the exact same Kind and Go
-// type P is idempotent so multiple handlers may subscribe to the same message;
-// binding a different Go type under the same Kind returns ErrDuplicateKind.
+// type P is idempotent so multiple message handlers may subscribe to the same
+// message; binding a different Go type under the same Kind returns
+// ErrDuplicateKind.
 func Bind[P proto.Message](
 	registry *PayloadRegistry,
 	subscriber Subscriber,

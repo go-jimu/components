@@ -1,9 +1,9 @@
-// Package publish publishes an integration message from a must-run handler,
-// so that every retry of an event publishes the same message. It is the
-// producer half of the at-least-once path whose consumer half is
+// Package publish publishes an integration message from a must-run event
+// handler, so that every retry of an event publishes the same message. It is
+// the producer half of the at-least-once path whose consumer half is
 // github.com/go-jimu/components/message/inbox: the Outbox Relay runs the
-// handler until Publish succeeds, and the consumer's Inbox drops the repeats
-// by message ID.
+// must-run event handler until Publish succeeds, and the consumer's Inbox
+// drops the repeats by message ID.
 //
 // Read by task:
 //   - Publishing a domain event as an integration message: "Usage",
@@ -19,11 +19,12 @@
 //
 //	err := publish.Bind(ob, "user.publish-user-registered", pub, translate.UserRegistered)
 //
-// Bind registers the event type on the Outbox and subscribes a must-run
+// Bind registers the event type on the Outbox and subscribes a must-run event
 // handler under the name, as github.com/go-jimu/components/event/outbox.Bind
-// does, so the name keys the handler's records and stays stable across
-// versions. To publish several messages for one event, Bind once per message:
-// each binding has its own records, retries, and message IDs.
+// does, so the name keys the must-run event handler's records and stays
+// stable across versions. To publish several messages for one event, Bind
+// once per message: each binding has its own records, retries, and message
+// IDs.
 //
 // The message ID decides what the consumer's Inbox drops, see "Message ID".
 // Handle publishes on the Relay's ctx, which carries the trace of the
@@ -71,7 +72,8 @@
 // The error of Publish is returned to the Relay, which retries the event; an
 // error wrapping message.ErrPermanent fails the record instead. These fail
 // the record with outbox.ErrPermanent, since every retry repeats them:
-//   - the handler runs outside an Outbox Relay, so it has no Delivery;
+//   - the must-run event handler runs outside an Outbox Relay, so it has no
+//     Delivery;
 //   - translate returns a nil Payload, a Kind that is empty after the
 //     default, or a zero OccurredAt.
 //
@@ -80,6 +82,6 @@
 // Store.Failed. Guard every field an older stored event may lack, such as a
 // nil pointer, instead of dereferencing it.
 //
-// A failed record returns to pending when a Relay that runs its handler
-// starts, so deploying a fixed translate publishes it.
+// A failed record returns to pending when a Relay that runs its must-run
+// event handler starts, so deploying a fixed translate publishes it.
 package publish

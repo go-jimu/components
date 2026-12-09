@@ -24,19 +24,20 @@
 //	})
 //
 // event/inmem queues the events when the transaction commits; event/outbox
-// records them in the transaction. Either way handlers see committed state
-// only, and a DispatchAll error rolls the use case back.
+// records them in the transaction. Either way event handlers see committed
+// state only, and a DispatchAll error rolls the use case back.
 //
-// # Handlers
+// # Event handlers
 //
 // A Handler returns the kinds it reacts to from Listening, and Handle receives
-// each accepted event of those kinds. Single-event handlers use Bind, or
-// NewHandler and Subscribe, which derive the Kind and type-check at compile
-// time; multi-event handlers implement Handler directly. A typed handler takes
-// its event as a value or a pointer; another Go type under its Kind panics
-// with ErrInvalidEvent, which the dispatcher recovers and reports.
+// each accepted event of those kinds. An event handler of one event type uses
+// Bind, or NewHandler and Subscribe, which derive the Kind and type-check at
+// compile time; one of several event types implements Handler directly. A
+// typed event handler takes its event as a value or a pointer; another Go type
+// under its Kind panics with ErrInvalidEvent, which the dispatcher recovers
+// and reports.
 //
 // Handle returns no error: best-effort dispatchers neither retry nor report
-// handler failures. Must-run handlers whose effects must not be lost implement
-// event/outbox.Handler instead.
+// event handler failures. Must-run event handlers whose effects must not be
+// lost implement event/outbox.Handler instead.
 package event

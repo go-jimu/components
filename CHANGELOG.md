@@ -1,5 +1,13 @@
 # Change log
 
+## v1.0.7
+
+- Docs: prose names the kind of every handler: event handler (best-effort or
+  must-run), message handler, task handler, or slog handler, so "handler" on
+  its own no longer leaves the reader guessing. The doc headings "Handlers"
+  are now "Event handlers" in `event`, "Must-run event handlers" in
+  `event/outbox`, and "Message handlers" in `message`.
+
 ## v1.0.6
 
 - Added: `event/outbox/publish.Outgoing.FactID` (go-jimu/components#118).

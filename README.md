@@ -53,7 +53,7 @@ res, replayed, err := idempotency.DoWithin(ctx, guard, req,
 
 ### Typed consumer with transactional inbox and managed lifecycle
 
-Bind a protobuf handler in one step with trace extraction, observation hooks, and transactional deduplication, then supervise background runners with LIFO graceful shutdown:
+Bind a protobuf message handler in one step with trace extraction, observation hooks, and transactional deduplication, then supervise background runners with LIFO graceful shutdown:
 
 ```go
 err := message.Bind(registry, subscriber,
@@ -102,7 +102,7 @@ See [`docs/architecture.md`](docs/architecture.md) for full layering rules, inva
 
 | Package | Purpose | Highlights |
 |---|---|---|
-| [`logging`](logging) | `log/slog` helpers & conventions | `New`, ctx storage, `slog.LogValuer` error rendering (`Error`), handler hooks |
+| [`logging`](logging) | `log/slog` helpers & conventions | `New`, ctx storage, `slog.LogValuer` error rendering (`Error`), slog handler hooks |
 | [`config`](config) | Layered config loading & hot reload | Merge, `${ENV:default}` placeholders, watch, typed `Scan` ([walkthrough](config/README.md)) |
 | [`encoding/{json,proto,toml,yaml}`](encoding) | Built-in codecs | Explicit blank-import codec registration |
 
