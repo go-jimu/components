@@ -34,7 +34,6 @@ var packageLayers = map[string]layer{
 	"lifecycle":                   layerL0,
 	"observe":                     layerL0,
 	"retry":                       layerL0,
-	"sweep":                       layerL0,
 	"transaction":                 layerL0,
 	"transaction/transactiontest": layerL0,
 	"validation":                  layerL0,

@@ -80,7 +80,7 @@ L2  Async & Reliability   event/inmem · event/outbox · event/outbox/publish ·
         │
 L1  Foundation Runtime    logging · config/* · encoding/{json,proto,toml,yaml}
         │
-L0  Pure-Stdlib Kernel    lifecycle · retry · sweep · observe · transaction · event · fsm · validation · encoding
+L0  Pure-Stdlib Kernel    lifecycle · retry · observe · transaction · event · fsm · validation · encoding
 ```
 
 See [`docs/architecture.md`](docs/architecture.md) for full layering rules, invariants, and cross-package vocabulary.
@@ -91,7 +91,6 @@ See [`docs/architecture.md`](docs/architecture.md) for full layering rules, inva
 |---|---|---|
 | [`lifecycle`](lifecycle) | Startup, graceful shutdown, fatal escalation | `Service`, `Runner`, two-phase `Gate`, `Adapt`, LIFO `Group` |
 | [`retry`](retry) | Backoff with jitter & conditional retry | `Exponential` / `Constant` backoff (Full/Equal/None jitter), `Do`/`DoValue`, shared `ErrPermanent` |
-| [`sweep`](sweep) | One pass over the items persisted state lists as due | `Each` runs each item in isolation, `WithConcurrency`, `*Failures` holds every failed item's error |
 | [`observe`](observe) | Zero-SDK propagation & observation hooks | `Carrier`/`Propagator` (OTel `TextMapCarrier`-compatible), `Observer`, `Start`/`Inject`/`Extract`, `Attr*` |
 | [`transaction`](transaction) | Local transaction boundary | `Manager.Within`/`WithinOrJoin`, hooks, tx-scoped `Value`, [`transactiontest`](transaction/transactiontest) |
 | [`event`](event) | Same-context domain event contracts | `Event`, `Kind`, `Events`, `Dispatcher`, `Handler`, `NewHandler[E]` |
