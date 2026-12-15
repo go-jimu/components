@@ -1,5 +1,16 @@
 # Change log
 
+## v1.1.0
+
+- Added: package `sweep` (go-jimu/jimu#72). `sweep.Each` calls `due` once
+  and `work` for each item it listed: an item's failure stays with that
+  item, `WithConcurrency` bounds how many run at once, and every failure
+  comes back together as `*sweep.Failures`. It is the form for work that
+  commits once for each item when the caller's own persisted state lists
+  the items left; the package doc states the conditions the caller meets
+  (`work` takes its item out of what `due` lists, `work` is idempotent, the
+  sweep runs again) and when a task for each item is the form instead.
+
 ## v1.0.7
 
 - Docs: prose names the kind of every handler: event handler (best-effort or
