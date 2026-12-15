@@ -1,5 +1,14 @@
 # Change log
 
+## v1.1.1
+
+- Removed: package `sweep`, and v1.1.0 is retracted. `sweep.Each` was a loop
+  with failure collection: nothing in it was specific to a sweep, and the
+  conditions that make a sweep recoverable (handling an item takes it out of
+  the query that lists it, handling is idempotent, the sweep runs again) are
+  the caller's either way. A service writes that loop over the result of its
+  own query.
+
 ## v1.1.0
 
 - Added: package `sweep` (go-jimu/jimu#72). `sweep.Each` calls `due` once

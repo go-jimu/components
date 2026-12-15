@@ -79,7 +79,6 @@ components/
 │       └── inboxtest/            # In-memory store + Store conformance suite
 ├── observe/                      # [L0] Zero-SDK trace propagation & semantic observation hooks
 ├── retry/                        # [L0] General-purpose backoff (with jitter) & conditional retry
-├── sweep/                        # [L0] One pass over the items persisted state lists as due, each in isolation
 ├── task/                         # [L2] Provider-neutral background & periodic task contracts
 ├── transaction/                  # [L0] Local transaction boundary (Within / Detach / Hooks / Value)
 │   └── transactiontest/          # In-memory driver
@@ -92,7 +91,7 @@ components/
 flowchart TD
     L2["L2 · Async Collaboration & Transactional Reliability<br/>event/inmem, event/outbox, event/outbox/publish, message, message/inbox, task, idempotency"]
     L1["L1 · Foundation Runtime<br/>logging, encoding/*, config/*"]
-    L0["L0 · Pure stdlib Kernel & Domain Primitives<br/>lifecycle, retry, sweep, observe, transaction, event, fsm, validation, encoding"]
+    L0["L0 · Pure stdlib Kernel & Domain Primitives<br/>lifecycle, retry, observe, transaction, event, fsm, validation, encoding"]
 
     L2 --> L1
     L2 --> L0
@@ -344,43 +343,6 @@ func NopObserver() Observer
 func MultiObserver(observers ...Observer) Observer
 func Start(ctx context.Context, observer Observer, op Operation) (context.Context, func(Result))
 ```
-
-### 3.4 `sweep` (go-jimu/jimu#72)
-
-One pass over the items persisted state lists as due, each in isolation.
-
-```go
-package sweep
-
-var ErrNilFunc = errors.New("sweep: function is nil")
-
-type Failures struct {
-    Listed int      // items due listed
-    Errs   []error  // each failed item's error, in listing order
-}
-
-func WithConcurrency(n int) Option  // default 1
-
-func Each[T any](ctx context.Context, due func(context.Context) ([]T, error), work func(context.Context, T) error, opts ...Option) error
-```
-
-A loop that commits once for each item is recoverable only when something
-persisted says which items are left. `sweep.Each` is the form for the case
-where the caller's own state says so: `due` reads it, and `work` changes it
-so the item is no longer listed. It keeps no record of its own, so the
-conditions it relies on are the caller's, stated in the package doc: `work`
-takes its item out of what `due` lists, `work` is idempotent, and the sweep
-runs again. When no persisted state lists the items left, as with the items
-of one request or one event, the caller enqueues a `task` for each instead.
-
-Safety rules:
-- `due` is called once per sweep, and its error is returned without calling
-  `work`.
-- An item's failure never stops the other items; every failure is returned
-  together as `*Failures`, which `errors.Is`/`errors.As` look through.
-- When `ctx` ends, no further item starts; started items finish before
-  `Each` returns, with or without `WithConcurrency`.
-- `Each` starts goroutines only while it runs and returns after all of them.
 
 ---
 
